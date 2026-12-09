@@ -347,3 +347,196 @@ describe('CAN networks — power links', function () {
     assert.equal((svg.match(/class="can-power"/g) || []).length, 2, 'the shared power and the keypad');
   });
 });
+
+describe('CAN networks — CANisolator bridge', function () {
+  function isoNets() {
+    // Chassis bus: ABS and the isolator's 1A side (ABS terminated, isolator end terminated onboard).
+    // ECU bus: M142, dash, PDM on the 1B–5B side (M142 terminated, onboard termination on).
+    var a = canNewNetwork('Chassis CAN'), b = canNewNetwork('ECU CAN');
+    a.hubs = [{ id: 'IA', name: 'Isolator', notes: '' }];
+    a.devices = [{ id: 'abs', name: 'ABS', hub: 'IA', termination: true, bitrate: '', notes: '' }];
+    b.hubs = [{ id: 'IB', name: 'Isolator B', notes: '' }];
+    b.devices = [{ id: 'm', name: 'M142', hub: 'IB', termination: true, bitrate: '', notes: '' },
+                 { id: 'd', name: 'Dash', hub: 'IB', termination: false, bitrate: '', power: true, notes: '' },
+                 { id: 'p', name: 'PDM30', hub: 'IB', termination: false, bitrate: '', notes: '' }];
+    var nets = [a, b];
+    canSetHubType(nets, a, a.hubs[0], 'isolator', 'A');
+    canSetBridge(nets, a, a.hubs[0], b, b.hubs[0]);
+    a.hubs[0].termination = true; b.hubs[0].termination = true;
+    b.feeds = [{ id: 'f', name: 'Feed', source: 'PDM30 OUT 3', to: 'hub:IB', notes: '' }];
+    a.devices[0].port = a.hubs[0].ports[0].id;
+    ['m', 'd', 'p'].forEach(function (id, i) { b.devices[i].port = b.hubs[0].ports[i].id; });
+    b.feeds[0].port = b.hubs[0].ports[3].id;
+    return nets;
+  }
+
+  it('bridges two networks, the other hub on the opposite side', function () {
+    var nets = isoNets(), a = nets[0], b = nets[1];
+    assert.equal(b.hubs[0].type, 'isolator');
+    assert.equal(canIsolatorSide(b.hubs[0]).label, '1B–5B');
+    assert.deepEqual(a.hubs[0].bridge, { net: b.id, hub: 'IB' });
+    assert.deepEqual(b.hubs[0].bridge, { net: a.id, hub: 'IA' });
+    canSetHubType(nets, a, a.hubs[0], 'isolator', 'B');
+    assert.equal(b.hubs[0].side, 'A', 'changing one side flips the other');
+  });
+
+  it('counts each side\'s onboard termination on its own bus', function () {
+    var nets = isoNets();
+    assert.equal(canTerminations(nets[0]), 2);
+    assert.equal(canTerminations(nets[1]), 2);
+    assert.deepEqual(canNetworkChecks(nets[0], null, nets), []);
+    assert.deepEqual(canNetworkChecks(nets[1], null, nets), []);
+    nets[1].hubs[0].termination = false;
+    assert.equal(hcFind(canNetworkChecks(nets[1], null, nets), 'Only one termination').length, 1);
+    assert.equal(canTerminations(nets[0]), 2, 'the other side is unaffected');
+  });
+
+  it('shares power across the bridge', function () {
+    var nets = isoNets();
+    nets[0].devices[0].power = true;
+    assert.ok(canPowered(nets[1], nets).devices.d, 'the dash gets the feed');
+    assert.ok(canPowered(nets[0], nets).devices.abs, 'the ABS on the 1A side gets the feed into the 1B–5B side');
+  });
+
+  it('checks the ports of each side', function () {
+    var nets = isoNets(), a = nets[0];
+    // The 1A side has one port, used by the ABS; the 1B–5B side has three devices and the feed.
+    assert.equal(canHubPortsUsed(a, 'IA'), 1);
+    assert.equal(canHubPortsUsed(nets[1], 'IB'), 4);
+    assert.equal(hcFind(canNetworkChecks(a, null, nets), 'has 1 port').length, 0);
+    var over;
+    a.devices.push({ id: 'w', name: 'Wheel', hub: 'IA', termination: false, bitrate: '', notes: '' });
+    over = hcFind(canNetworkChecks(a, null, nets), 'side 1A has 1 port')[0];
+    assert.equal(over.severity, 'error');
+    assert.ok(over.message.indexOf('Swapped') >= 0, 'suggests the five-port side');
+  });
+
+  it('warns about a missing or broken bridge, and both sides on one bus', function () {
+    var nets = isoNets(), a = nets[0], b = nets[1];
+    canSetBridge(nets, a, a.hubs[0], null);
+    assert.ok(!a.hubs[0].bridge && !b.hubs[0].bridge, 'unbridged on both');
+    assert.equal(hcFind(canNetworkChecks(a, null, nets), 'other side of the bridge').length, 1);
+    nets = isoNets(); a = nets[0]; b = nets[1];
+    b.hubs[0].side = 'A';
+    assert.equal(hcFind(canNetworkChecks(a, null, nets), 'Both sides are set to 1A')[0].severity, 'error');
+    nets = isoNets(); a = nets[0];
+    a.hubs[0].bridge = { net: a.id, hub: 'IA' };
+    assert.equal(hcFind(canNetworkChecks(a, null, nets), 'would loop')[0].severity, 'error');
+    nets = isoNets(); a = nets[0]; b = nets[1];
+    canRemoveHub(b, 'IB', nets);
+    assert.ok(!a.hubs[0].bridge, 'removing the other side drops the bridge');
+  });
+
+  it('warns when the onboard termination is mid-bus', function () {
+    var nets = isoNets(), b = nets[1];
+    b.hubs.push({ id: 'H1', name: 'Front', notes: '' }, { id: 'H2', name: 'Rear', notes: '' });
+    canSetHubLink(b, 'IB', 'H1', true); canSetHubLink(b, 'IB', 'H2', true);
+    assert.equal(hcFind(canNetworkChecks(b, null, nets), 'not at an end of the bus').length, 1);
+  });
+
+  it('a plain hub again loses its bridge and termination', function () {
+    var nets = isoNets(), a = nets[0], b = nets[1];
+    canSetHubType(nets, a, a.hubs[0], '');
+    assert.ok(!canIsIsolator(a.hubs[0]) && !b.hubs[0].bridge);
+    assert.equal(canTerminations(a), 1);
+  });
+
+  it('flags two supplies tied together through the bridge', function () {
+    var nets = isoNets(), a = nets[0], b = nets[1];
+    assert.equal(hcFind(canNetworkChecks(a, null, nets), 'tied together').length, 0, 'one feed is fine');
+    a.feeds = [{ id: 'g', name: 'Chassis feed', source: 'PDM30 OUT 7', to: 'device:abs', notes: '' }];
+    a.devices[0].power = true;   // ABS on the 1A side, powered through its CAN connection
+    var w = hcFind(canNetworkChecks(a, null, nets), 'tied together')[0];
+    assert.equal(w.severity, 'warning');
+    assert.ok(w.message.indexOf('PDM30 OUT 7') >= 0 && w.message.indexOf('PDM30 OUT 3') >= 0, w.message);
+    var fed = canBridgeFeeds(a, a.hubs[0], nets);
+    assert.equal(fed.here.length, 1); assert.equal(fed.there.length, 1);
+  });
+
+  it('draws the isolator side with its termination and the bridge', function () {
+    var nets = isoNets(), svg = canNetworkDiagram(nets[1], nets).svg;
+    assert.ok(svg.indexOf('can-hub-iso') >= 0);
+    assert.ok(svg.indexOf('CANisolator 1B–5B · ports 4/5') >= 0);
+    assert.ok(/class="can-port"[^>]*><title>Port 4B<\/title>4B</.test(svg), 'the feed\'s port is labelled');
+    assert.ok(svg.indexOf('Bridge to 1A side') >= 0 && svg.indexOf('>Chassis CAN · Isolator<') >= 0);
+    assert.ok(svg.indexOf('data-can-item="IA"') >= 0, 'clicking the bridge goes to the other side');
+    assert.ok(svg.indexOf('can-bridge-line') >= 0);
+    assert.ok(svg.indexOf('2 terminations (60 Ω)') >= 0);
+  });
+});
+
+describe('CAN networks — hub ports', function () {
+  it('a CANisolator side gets its ports, and keeps their ids when it changes side', function () {
+    var a = canNewNetwork('A'), h = { id: 'H', name: 'Iso', notes: '' };
+    a.hubs = [h];
+    canSetHubType([a], a, h, 'isolator', 'B');
+    assert.deepEqual(h.ports.map(function (p) { return p.label; }), ['1B', '2B', '3B', '4B', '5B']);
+    var first = h.ports[0].id, third = h.ports[2].id;
+    a.devices = [{ id: 'd1', name: 'One', hub: 'H', port: first }, { id: 'd3', name: 'Three', hub: 'H', port: third }];
+    canSetHubType([a], a, h, 'isolator', 'A');
+    assert.deepEqual(h.ports, [{ id: first, label: '1A' }]);
+    assert.equal(a.devices[0].port, first, 'still on the port that is left');
+    assert.ok(!a.devices[1].port, 'its port went with the side');
+    h.ports[0].label = 'CHASSIS';
+    canSetHubType([a], a, h, 'isolator', 'A');
+    assert.equal(h.ports[0].label, 'CHASSIS', 'custom labels stay while the count is the same');
+  });
+
+  it('plain hubs: add, label and remove ports', function () {
+    var n = hcNet(), hub = n.hubs[0];
+    assert.equal(canAddPort(hub).label, '1');
+    assert.equal(canAddPort(hub).label, '2');
+    hub.ports[1].label = 'P2';
+    assert.equal(canAddPort(hub).label, 'P3', 'numbers on from the last label');
+    n.devices[0].port = hub.ports[0].id;
+    canRemovePort(n, hub, hub.ports[0].id);
+    assert.ok(!n.devices[0].port, 'what was on it loses its port');
+    assert.equal(hub.ports.length, 2);
+  });
+
+  it('every connection takes a port: devices, terminators, feeds, both ends of hub links, power links', function () {
+    var nets = (function () {
+      var a = hcNet(), b = canNewNetwork('CAN 2');
+      a.feeds = [{ id: 'f', name: 'Feed', source: 'PDM', to: 'hub:B', notes: '' }];
+      b.hubs = [{ id: 'X', name: 'Hub X', notes: '' }];
+      canSetPowerLink(b, 'X', a, 'B', true);
+      return [a, b];
+    })(), n = nets[0];
+    var conns = canHubConnections(n, 'B', nets);
+    assert.deepEqual(conns.map(function (c) { return c.kind; }).sort(), ['device', 'feed', 'link', 'term', 'xpower']);
+    assert.ok(conns.filter(function (c) { return c.kind === 'xpower'; })[0].name.indexOf('CAN 2 · Hub X') >= 0);
+    ['1', '2', '3', '4', '5'].forEach(function (l) { canAddPort(n.hubs[1], l); });
+    conns.forEach(function (c, i) { canSetConnectionPort(c, n.hubs[1].ports[i].id); });
+    assert.equal(n.hubLinks[0].ports.B, n.hubs[1].ports[conns.map(function (c) { return c.kind; }).indexOf('link')].id, 'a link keeps one port per end');
+    canSetPowerLink(b2(nets), 'X', n, 'B', true);
+    assert.ok(n.powerLinks[0].port, 're-ticking a power link keeps its port');
+    assert.deepEqual(canPortChecks(n, n.hubs[1], nets), []);
+    function b2(ns) { return ns[1]; }
+  });
+
+  it('checks ports: two on one, none, gone, too few, labels', function () {
+    var n = hcNet(), hub = n.hubs[0];   // Hub A: M142, Dash and the link to Hub B
+    canAddPort(hub, 'P1'); canAddPort(hub, 'P2');
+    assert.equal(canPortChecks(n, hub).length, 0 + 2, 'three connections on two ports, and none on a port');
+    assert.ok(hcFind(canPortChecks(n, hub), '3 connections, but only 2 ports labelled')[0]);
+    assert.ok(hcFind(canPortChecks(n, hub), 'Not on a port: M142, Dash, link to Hub B')[0]);
+    n.devices[0].port = n.devices[1].port = hub.ports[0].id;
+    assert.equal(hcFind(canPortChecks(n, hub), 'Port P1 is used by both M142 and Dash')[0].severity, 'error');
+    n.devices[1].port = 'gone';
+    assert.ok(hcFind(canPortChecks(n, hub), 'no longer exists: Dash')[0]);
+    hub.ports[1].label = 'p1';
+    assert.ok(hcFind(canPortChecks(n, hub), 'used twice')[0]);
+    assert.deepEqual(canPortChecks(n, n.hubs[1]), [], 'a hub without ports is not checked');
+    assert.ok(hcFind(canNetworkChecks(n), 'Port P1')[0] === undefined && hcFind(canNetworkChecks(n), 'used twice')[0], 'part of the network checks');
+  });
+
+  it('draws port labels where wires enter hubs', function () {
+    var n = hcNet(), a = n.hubs[0], b = n.hubs[1];
+    canAddPort(a, 'A1'); canAddPort(a, 'A2'); canAddPort(a, 'A3'); canAddPort(b, 'B1');
+    n.devices[0].port = a.ports[0].id;
+    n.hubLinks[0].ports = { A: a.ports[2].id, B: b.ports[0].id };
+    var svg = canNetworkDiagram(n).svg;
+    ['A1', 'A3', 'B1'].forEach(function (l) { assert.ok(svg.indexOf('<title>Port ' + l + '</title>') >= 0, l); });
+    assert.ok(svg.indexOf('ports 3/3') >= 0, 'hub A: M142, Dash, the link');
+  });
+});

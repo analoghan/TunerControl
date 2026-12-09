@@ -206,3 +206,8 @@ tr.issue-row li.issue-warning .issue-text { color: #ffb74d; }
 #revisions .status-warning { color: #ff9800; }
 @media print { #print-report .pinout-splices tbody { break-inside: avoid; } #print-report .pinout-splices td:nth-child(3) { white-space: nowrap !important; } }
 @media print { #print-report .pinout-splices th:nth-child(1) { width: 20%; } #print-report .pinout-splices th:nth-child(4) { width: 30%; } }
+.can-ports-over { color: #f44336; font-weight: 600; }
+.can-ports-cell { min-width: 220px; }
+.can-port-row { display: flex; align-items: center; gap: 6px; padding: 1px 0; font-size: 0.85rem; }
+.can-table .can-port-row .can-port-label { width: 64px; min-width: 64px; flex: none; }
+.can-hub-cell select + select, .can-link select.can-port-input { margin-left: 4px; }

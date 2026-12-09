@@ -1473,7 +1473,8 @@ function pdfCanHtml(net) {
     }
     html += prTable(['Device', 'Hub', 'Termination', 'Power', 'Speed', 'Pins', 'Notes'], net.devices.map(function (d) {
         var own = canBitrate(d.bitrate);
-        return [esc(d.name), hubName(d.hub), d.termination ? '120 Ω on' : 'off', d.power ? 'From CAN' : '',
+        var dp = canPort(canHub(net, d.hub), d.port);
+        return [esc(d.name), hubName(d.hub) + (dp ? ' · port ' + esc(dp.label) : ''), d.termination ? '120 Ω on' : 'off', d.power ? 'From CAN' : '',
             esc(own ? canBitrateText(own) : speed ? canBitrateText(speed) + ' (network)' : ''), pins(d, false), esc(d.notes)];
     }));
     if (canFeeds(net).length) {
@@ -1483,12 +1484,22 @@ function pdfCanHtml(net) {
         }));
     }
     if (net.hubs.length) {
-        html += prTable(['Hub', 'Connects to hubs', 'Power shared with other networks', 'Notes'], net.hubs.map(function (h) {
+        html += prTable(['Hub', 'Type', 'Ports', 'Connects to hubs', 'Power shared with other networks', 'Notes'], net.hubs.map(function (h) {
             var links = net.hubs.filter(function (o) { return o !== h && canHubLink(net, h.id, o.id); }).map(function (o) {
                 var data = canHubLinked(net, h.id, o.id), power = canHubPowerLinked(net, h.id, o.id);
                 return esc(o.name) + (data && power ? '' : data ? ' (CAN only)' : ' (power only)');
             });
-            return [esc(h.name), links.join(', '), canPowerLinks(net).filter(function (l) { return l.hub === h.id; }).map(canPowerLinkName).map(esc).join(', '), esc(h.notes)];
+            var type = '';
+            if (canIsIsolator(h)) {
+                var side = canIsolatorSide(h), b = canBridge(h, canNetworks());
+                type = esc('CANisolator ' + side.label + ' · onboard 120 Ω ' +
+                    (h.termination ? 'on' : 'off') + ' · bridge to ' + (b ? (b.net.name || 'CAN') + ' · ' + (b.hub.name || 'hub') : 'not set'));
+            }
+            var map = canPortMap(net, h, canNetworks()), ports = canHubPorts(h).map(function (p) {
+                return '<strong>' + esc(p.label) + '</strong> ' + esc((map[p.id] || []).map(function (c) { return c.name; }).join(', ') || 'free');
+            });
+            if (ports.length && map[''].length) ports.push('Not on a port: ' + esc(map[''].map(function (c) { return c.name; }).join(', ')));
+            return [esc(h.name), type, ports.join('<br>'), links.join(', '), canPowerLinks(net).filter(function (l) { return l.hub === h.id; }).map(canPowerLinkName).map(esc).join(', '), esc(h.notes)];
         }));
     }
     if (net.terminators.length) html += prTable(['Terminator (120 Ω)', 'Plugged into hub'], net.terminators.map(function (t) { return [esc(t.name), hubName(t.hub)]; }));
@@ -2036,6 +2047,72 @@ function canRemoveBtn(net, kind, item) {
         esc(item.id) + '" aria-label="Remove ' + esc(item.name) + '">&times;</button>';
 }
 
+/** The Type cell of a hub: plain hub or a CANisolator side, and for an isolator its onboard termination and its other side. */
+function canHubTypeHtml(net, h) {
+    var iso = canIsIsolator(h), side = iso ? canIsolatorSide(h) : null, v = iso ? 'isolator:' + side.key : '';
+    function attrs(field, label) {
+        return ' class="can-input" data-net="' + esc(net.id) + '" data-kind="hub" data-id="' + esc(h.id) + '" data-field="' + field + '" aria-label="' + esc(label) + '"';
+    }
+    var html = '<select' + attrs('type', 'Type of ' + (h.name || 'hub')) + '>' + [['', 'Plain hub'], ['isolator:A', 'CANisolator · 1A side'],
+        ['isolator:B', 'CANisolator · 1B–5B side']].map(function (o) {
+            return '<option value="' + o[0] + '"' + (o[0] === v ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+        }).join('') + '</select>';
+    if (!iso) return html;
+    var b = canBridge(h, canNetworks()), cur = b ? b.net.id + '|' + b.hub.id : '';
+    var other = '<option value="">Other side: not set</option>';
+    canNetworks().forEach(function (n) {
+        if (n === net) return;
+        other += '<optgroup label="' + esc(n.name || 'CAN') + '">' + n.hubs.map(function (oh) {
+            var val = n.id + '|' + oh.id;
+            return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc((oh.name || '(no name)') +
+                (canIsIsolator(oh) ? ' (' + canIsolatorSide(oh).label + ')' : '')) + '</option>';
+        }).join('') + '<option value="new|' + esc(n.id) + '">New hub in ' + esc(n.name || 'CAN') + '</option></optgroup>';
+    });
+    return html + ' <label class="check-label"><input type="checkbox"' + attrs('termination', 'Onboard 120 Ω termination') + (h.termination ? ' checked' : '') +
+        '> Onboard 120 Ω on</label><br>' +
+        '<select' + attrs('bridge', 'Other side of the CANisolator') + '>' + other + '</select>' +
+        (b ? ' <span class="muted" title="All six ports share +12 V and ground: power fed into either side reaches both">+12 V / GND shared with it</span>' : '') +
+        (canNetworks().length < 2 ? ' <span class="muted">Add a network for the other side of the bridge.</span>' : '');
+}
+
+/** A connection into a hub (from canHubConnections) as a key for the page: "device:<id>", "link:<other hub>", "xpower:<net>|<hub>". */
+function canConnKey(c) {
+    return c.kind === 'link' ? 'link:' + (c.item.a === c.hub ? c.item.b : c.item.a) : c.kind === 'xpower' ? 'xpower:' + c.item.net + '|' + c.item.to : c.kind + ':' + c.item.id;
+}
+
+/** The port a connection uses on its hub, as a select (nothing when the hub has no ports labelled). */
+function canPortSelect(net, hubId, key) {
+    var hub = canHub(net, hubId), ports = canHubPorts(hub);
+    if (!ports.length) return '';
+    var conns = canHubConnections(net, hubId, canNetworks()), me = conns.filter(function (c) { return canConnKey(c) === key; })[0];
+    if (!me) return '';
+    var opts = ports.map(function (p) {
+        var on = conns.filter(function (c) { return c !== me && c.port === p.id; }).map(function (c) { return c.name; });
+        var suffix = on.length ? ' — ' + on.join(', ') : '';
+        return '<option value="' + esc(p.id) + '" data-port-opt="' + esc(p.id) + '" data-suffix="' + esc(suffix) + '"' + (p.id === me.port ? ' selected' : '') + '>' +
+            esc((p.label || '(no label)') + suffix) + '</option>';
+    }).join('');
+    if (me.port && !canPort(hub, me.port)) opts += '<option value="' + esc(me.port) + '" selected>(port removed)</option>';
+    return ' <select class="can-port-input" data-net="' + esc(net.id) + '" data-hub="' + esc(hubId) + '" data-conn="' + esc(key) + '" aria-label="Port on ' +
+        esc(hub.name || 'hub') + '"><option value="">No port</option>' + opts + '</select>';
+}
+
+/** The Ports cell of a hub: each port's label and what is on it; add and remove ports (a CANisolator's are fixed). */
+function canPortsHtml(net, h) {
+    var iso = canIsIsolator(h), map = canPortMap(net, h, canNetworks()), ports = canHubPorts(h);
+    var html = ports.map(function (p) {
+        var on = map[p.id] || [];
+        return '<div class="can-port-row"><input type="text" class="text-input can-input can-port-label" data-net="' + esc(net.id) + '" data-kind="hub" data-id="' +
+            esc(h.id) + '" data-field="portlabel" data-port="' + esc(p.id) + '" value="' + esc(p.label) + '" aria-label="Port label">' +
+            '<span class="' + (on.length > 1 ? 'can-ports-over' : on.length ? '' : 'muted') + '">' + esc(on.length ? on.map(function (c) { return c.name; }).join(', ') : 'free') + '</span>' +
+            (iso ? '' : '<button class="link-btn" data-can-action="remove-port" data-net="' + esc(net.id) + '" data-id="' + esc(h.id) + '" data-port="' + esc(p.id) +
+                '" aria-label="Remove port ' + esc(p.label) + '">&times;</button>') + '</div>';
+    }).join('');
+    if (ports.length && map[''].length) html += '<div class="hint">Not on a port: ' + esc(map[''].map(function (c) { return c.name; }).join(', ')) + '</div>';
+    if (!ports.length) html += '<span class="muted">No ports labelled</span> ';
+    return html + (iso ? '' : '<button class="btn btn-small btn-secondary" data-can-action="add-port" data-net="' + esc(net.id) + '" data-id="' + esc(h.id) + '">Add port</button>');
+}
+
 /** "CAN 2 · Rear hub" for a power link to another network. */
 function canPowerLinkName(l) {
     var o = canFindNet(l.net), h = o ? canHub(o, l.to) : null;
@@ -2117,7 +2194,8 @@ function canNetworkHtml(net) {
         '<th>Device</th><th>Hub</th><th>Termination</th><th title="Powered through its CAN connection (+12 V and ground in the CAN cable)">Power</th>' +
         '<th>Speed (kbit/s)</th><th>Pins</th><th>Notes</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' +
         net.devices.map(function (d) {
-            return '<tr><td>' + canInput(net, 'device', d, 'name', ' aria-label="Device name"') + '</td><td>' + canHubSelect(net, 'device', d) + '</td>' +
+            return '<tr><td>' + canInput(net, 'device', d, 'name', ' aria-label="Device name"') + '</td><td class="can-hub-cell">' + canHubSelect(net, 'device', d) +
+                canPortSelect(net, d.hub, 'device:' + d.id) + '</td>' +
                 '<td>' + canCheckbox(net, 'device', d, 'termination', '120 Ω on') + '</td>' +
                 '<td>' + canCheckbox(net, 'device', d, 'power', 'From CAN') + '</td>' +
                 '<td>' + canInput(net, 'device', d, 'bitrate', ' list="can-bitrates" placeholder="' + esc(net.bitrate ? 'network' : 'kbit/s') +
@@ -2128,7 +2206,9 @@ function canNetworkHtml(net) {
         '<button class="btn btn-small btn-secondary" data-can-action="add-device" data-net="' + esc(net.id) + '">Add device</button>';
 
     html += '<h4>Hubs</h4>' + (net.hubs.length ? '<div class="table-scroll"><table class="event-table data-table can-table"><thead><tr>' +
-        '<th>Hub</th><th title="CAN: CAN-H/CAN-L between the hubs. Power: +12 V and ground between them.">Connects to hubs</th>' +
+        '<th>Hub</th><th title="A CANisolator joins two buses: its 1A side in one network, its 1B–5B side in another. Frames cross only through its routes; each side has its own switchable 120 Ω termination.">Type</th>' +
+        '<th title="The labels on the hub\'s ports and what is plugged into each. Pick each connection\'s port next to its hub.">Ports</th>' +
+        '<th title="CAN: CAN-H/CAN-L between the hubs. Power: +12 V and ground between them.">Connects to hubs</th>' +
         '<th title="Power hubs that split the data buses: power shared with a hub of another network, with no CAN between them">Power shared with other networks</th>' +
         '<th>Notes</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' +
         net.hubs.map(function (h) {
@@ -2141,14 +2221,18 @@ function canNetworkHtml(net) {
             canNetworks().forEach(function (n) {
                 if (n === net) return;
                 n.hubs.forEach(function (oh) {
+                    if (h.bridge && h.bridge.net === n.id && h.bridge.hub === oh.id) return;   // the CANisolator's other side shares power already
                     away.push('<label class="check-label can-link"><input type="checkbox" class="can-input" data-net="' + esc(net.id) + '" data-kind="hub" data-id="' +
                         esc(h.id) + '" data-field="xpower" data-other-net="' + esc(n.id) + '" data-other="' + esc(oh.id) + '"' +
-                        (canPowerLinked(net, h.id, n, oh.id) ? ' checked' : '') + '> ' + esc((n.name || 'CAN') + ' · ' + (oh.name || '(no name)')) + '</label>');
+                        (canPowerLinked(net, h.id, n, oh.id) ? ' checked' : '') + '> ' + esc((n.name || 'CAN') + ' · ' + (oh.name || '(no name)')) + '</label>' +
+                        (canPowerLinked(net, h.id, n, oh.id) ? canPortSelect(net, h.id, 'xpower:' + n.id + '|' + oh.id) : ''));
                 });
             });
-            return '<tr><td>' + canInput(net, 'hub', h, 'name', ' aria-label="Hub name"') + '</td><td>' + (others.length ? others.map(function (o) {
+            return '<tr><td>' + canInput(net, 'hub', h, 'name', ' aria-label="Hub name"') + '</td><td>' + canHubTypeHtml(net, h) + '</td>' +
+                '<td class="can-ports-cell">' + canPortsHtml(net, h) + '</td><td>' + (others.length ? others.map(function (o) {
                 return '<span class="can-link"><span data-hub-name="' + esc(o.id) + '">' + esc(o.name || '(no name)') + '</span>: ' +
-                    tick(o, 'link', canHubLinked(net, h.id, o.id), 'CAN') + ' ' + tick(o, 'linkpower', canHubPowerLinked(net, h.id, o.id), 'Power') + '</span>';
+                    tick(o, 'link', canHubLinked(net, h.id, o.id), 'CAN') + ' ' + tick(o, 'linkpower', canHubPowerLinked(net, h.id, o.id), 'Power') +
+                    (canHubLink(net, h.id, o.id) ? canPortSelect(net, h.id, 'link:' + o.id) : '') + '</span>';
             }).join('') : '<span class="muted">No other hubs</span>') + '</td>' +
                 '<td>' + (away.length ? away.join('') : '<span class="muted">No hubs in other networks</span>') + '</td>' +
                 '<td>' + canInput(net, 'hub', h, 'notes', ' aria-label="Hub notes"') + '</td><td class="actions">' + canRemoveBtn(net, 'hub', h) + '</td></tr>';
@@ -2158,7 +2242,8 @@ function canNetworkHtml(net) {
     html += '<h4>Terminators</h4>' + (net.terminators.length ? '<div class="table-scroll"><table class="event-table data-table can-table"><thead><tr>' +
         '<th>Terminator (120 Ω)</th><th>Plugged into hub</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' +
         net.terminators.map(function (t) {
-            return '<tr><td>' + canInput(net, 'term', t, 'name', ' aria-label="Terminator name"') + '</td><td>' + canHubSelect(net, 'term', t) + '</td>' +
+            return '<tr><td>' + canInput(net, 'term', t, 'name', ' aria-label="Terminator name"') + '</td><td class="can-hub-cell">' + canHubSelect(net, 'term', t) +
+                canPortSelect(net, t.hub, 'term:' + t.id) + '</td>' +
                 '<td class="actions">' + canRemoveBtn(net, 'term', t) + '</td></tr>';
         }).join('') + '</tbody></table></div>' : '<p class="muted">No standalone terminators.</p>') +
         '<button class="btn btn-small btn-secondary" data-can-action="add-term" data-net="' + esc(net.id) + '">Add terminator</button>';
@@ -2169,7 +2254,8 @@ function canNetworkHtml(net) {
         feeds.map(function (f) {
             return '<tr><td>' + canInput(net, 'feed', f, 'name', ' aria-label="Feed name"') + '</td>' +
                 '<td>' + canInput(net, 'feed', f, 'source', ' list="can-sources-' + esc(net.id) + '" placeholder="e.g. PDM30 OUT 5" aria-label="Where the power comes from"') + '</td>' +
-                '<td>' + canFeedSelect(net, f) + '</td><td>' + canPinsButton(net, 'feed', f) + '</td>' +
+                '<td class="can-hub-cell">' + canFeedSelect(net, f) + (/^hub:/.test(f.to || '') ? canPortSelect(net, f.to.slice(4), 'feed:' + f.id) : '') + '</td>' +
+                '<td>' + canPinsButton(net, 'feed', f) + '</td>' +
                 '<td>' + canInput(net, 'feed', f, 'notes', ' aria-label="Feed notes"') + '</td>' +
                 '<td class="actions">' + canRemoveBtn(net, 'feed', f) + '</td></tr>' + (state.canPinsOpen[f.id] ? canPinsHtml(net, 'feed', f, 6) : '');
         }).join('') + '</tbody></table></div>' : '<p class="muted">No power feeds.</p>') +
@@ -2240,6 +2326,17 @@ $('can').addEventListener('click', function (e) {
     } else if (action === 'add-term') {
         item = { id: canId(), name: 'Terminator ' + (net.terminators.length + 1), hub: net.hubs.length === 1 ? net.hubs[0].id : '' };
         net.terminators.push(item);
+    } else if (action === 'add-port' || action === 'remove-port') {
+        var ph = canHub(net, b.getAttribute('data-id'));
+        if (!ph) return;
+        if (action === 'add-port') {
+            var np = canAddPort(ph);
+            renderCan(); canSave();
+            var pin = $('can').querySelector('input[data-port="' + np.id + '"]');
+            if (pin) { pin.focus(); pin.select(); }
+            return;
+        }
+        canRemovePort(net, ph, b.getAttribute('data-port'));
     } else if (action === 'remove') {
         var kind = b.getAttribute('data-kind'), id = b.getAttribute('data-id');
         if (kind === 'hub') canRemoveHub(net, id, canNetworks());
@@ -2261,6 +2358,16 @@ $('can').addEventListener('input', function (e) {
     var kind = t.getAttribute('data-kind'), field = t.getAttribute('data-field');
     var target = kind === 'net' ? net : canList(net, kind).filter(function (x) { return x.id === t.getAttribute('data-id'); })[0];
     if (!target) return;
+    if (field === 'portlabel') {
+        var port = canPort(target, t.getAttribute('data-port'));
+        if (!port) return;
+        port.label = t.value;
+        $('can').querySelectorAll('option[data-port-opt="' + port.id + '"]').forEach(function (o) { o.textContent = (port.label || '(no label)') + o.getAttribute('data-suffix'); });
+        var pchecks = document.getElementById('can-checks-' + net.id);
+        if (pchecks) pchecks.innerHTML = canChecksHtml(net);
+        canSave(true);
+        return;
+    }
     target[field] = field === 'bitrate' ? t.value.trim() : t.value;
     if (kind === 'hub' && field === 'name') {
         $('can').querySelectorAll('option[value="' + target.id + '"], option[value="hub:' + target.id + '"], [data-hub-name="' + target.id + '"]').forEach(function (o) {
@@ -2283,6 +2390,13 @@ $('can').addEventListener('input', function (e) {
 $('can').addEventListener('change', function (e) {
     var t = e.target;
     if (t.classList.contains('can-pin-input')) { canPinChange(t); return; }
+    if (t.classList.contains('can-port-input')) {
+        var pnet = canFindNet(t.getAttribute('data-net')), conn = pnet ? canHubConnections(pnet, t.getAttribute('data-hub'), canNetworks()).filter(function (c) {
+            return canConnKey(c) === t.getAttribute('data-conn');
+        })[0] : null;
+        if (conn) { canSetConnectionPort(conn, t.value); renderCan(); canSave(); }
+        return;
+    }
     if (!t.classList.contains('can-input') || (t.type !== 'checkbox' && t.tagName !== 'SELECT')) return;
     var net = canFindNet(t.getAttribute('data-net'));
     if (!net) return;
@@ -2293,7 +2407,16 @@ $('can').addEventListener('change', function (e) {
     else if (field === 'linkpower') canSetHubLink(net, target.id, t.getAttribute('data-other'), t.checked, 'power');
     else if (field === 'xpower') canSetPowerLink(net, target.id, canFindNet(t.getAttribute('data-other-net')), t.getAttribute('data-other'), t.checked);
     else if (field === 'termination' || field === 'power') target[field] = t.checked;
-    else if (field === 'hub' || field === 'to') target[field] = t.value;
+    else if (field === 'hub' || field === 'to') { target[field] = t.value; delete target.port; }   // ports belong to the old hub
+    else if (field === 'type') canSetHubType(canNetworks(), net, target, t.value ? 'isolator' : '', t.value.split(':')[1]);
+    else if (field === 'bridge') {
+        var pick = t.value.split('|'), other = pick[0] === 'new' ? canFindNet(pick[1]) : canFindNet(pick[0]), otherHub = null;
+        if (pick[0] === 'new' && other) {
+            otherHub = { id: canId(), name: (target.name || 'CANisolator') + ' ' + (canIsolatorSide(target).key === 'A' ? '1B–5B' : '1A'), notes: '' };
+            other.hubs.push(otherHub);
+        } else if (other) otherHub = canHub(other, pick[1]);
+        canSetBridge(canNetworks(), net, target, other, otherHub);
+    }
     renderCan(); canSave();
 });
 

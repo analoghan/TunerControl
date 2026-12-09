@@ -3,7 +3,13 @@
  *
  * A system keeps canNetworks: [network] next to its harnesses (harness-store.js saves them with the system).
  *   network:    { id, name, bitrate (kbit/s, '' = not set), notes, hubs, hubLinks, devices, terminators, feeds, powerLinks }
- *   hubs:       [{ id, name, notes }]
+ *   hubs:       [{ id, name, notes, ports, type, side, termination, bridge }]
+ *                ports = [{ id, label }]: the hub's ports with the labels printed on it ([] = not labelled). Every connection into
+ *                a hub takes one port, stored by port id (labels can be renamed): device.port, terminator.port, feed.port,
+ *                hubLink.ports = { hubId: portId } (one per end), powerLink.port (this network's end).
+ *                type 'isolator' = one side of a CANisolator (Gateway7) bridge: side 'A' = port 1A, 'B' = ports 1B–5B (one bus);
+ *                termination = its onboard switchable 120 Ω on; bridge = { net, hub }: the other side, a hub in another network
+ *                (kept on both). Frames cross only through the isolator's routes; all six ports share +12 V and ground.
  *   hubLinks:   [{ a: hubId, b: hubId, data, power }]    hubs wired to each other (order doesn't matter): data = CAN-H/L
  *                                                        between them, power = +12 V / ground (both true when not stored)
  *   powerLinks: [{ hub, net, to }]                       power shared with hub `to` of another network `net` (power hubs that
@@ -16,6 +22,7 @@
  *   pins:       { h, l, plus, gnd: { harness, connector, cavity } }   the harness cavities a device's or feed's wires use
  *                                                        (harness = harness id in the system; cavity '' = not picked yet)
  * A device with power: true is powered through its CAN connection (+12 V and ground in the same cable).
+ * A CANisolator has two sides, each its own bus with its own two terminations, so each side is a hub in its own network.
  *
  * canNetworkChecks(net, members) → [{ severity, where, message }]; with members ([{ id, name, model }], the system's harnesses)
  *   the linked pins are checked too.
@@ -51,6 +58,148 @@ function canBitrateText(kbit) {
 /** A device's speed: its own, or the network's when it has none. */
 function canDeviceBitrate(net, d) {
     return canBitrate(d.bitrate) || canBitrate(net.bitrate);
+}
+
+// ---------------------------------------------------------------------------
+// CANisolator (Gateway7): a bridge between two buses, one hub per side
+// ---------------------------------------------------------------------------
+
+var CAN_ISOLATOR_SIDES = {
+    A: { label: '1A', ports: ['1A'] },
+    B: { label: '1B–5B', ports: ['1B', '2B', '3B', '4B', '5B'] }
+};
+
+function canIsIsolator(hub) { return !!hub && hub.type === 'isolator'; }
+
+/** The side of an isolator hub: { key: 'A' | 'B', label, ports }. */
+function canIsolatorSide(hub) {
+    var k = hub && hub.side === 'A' ? 'A' : 'B';
+    return { key: k, label: CAN_ISOLATOR_SIDES[k].label, ports: CAN_ISOLATOR_SIDES[k].ports };
+}
+
+/** The other side of an isolator hub: { net, hub }, or null when not set or gone. nets = all the system's networks. */
+function canBridge(hub, nets) {
+    if (!canIsIsolator(hub) || !hub.bridge || !nets) return null;
+    var o = nets.filter(function (n) { return n.id === hub.bridge.net; })[0], oh = o ? canHub(o, hub.bridge.hub) : null;
+    return oh ? { net: o, hub: oh } : null;
+}
+
+/** Make a hub one side of a CANisolator (side 'A' or 'B'), or a plain hub again (type ''): a plain hub loses its bridge. */
+function canSetHubType(nets, net, hub, type, side) {
+    if (type !== 'isolator') {
+        canSetBridge(nets, net, hub, null);
+        delete hub.type; delete hub.side; delete hub.bridge;
+        hub.termination = false;
+        return;
+    }
+    hub.type = 'isolator';
+    canSetSide(net, hub, side);
+    if (hub.termination === undefined) hub.termination = false;
+    var b = canBridge(hub, nets);
+    if (b) canSetSide(b.net, b.hub, hub.side === 'A' ? 'B' : 'A');   // the two sides stay opposite
+}
+
+/**
+ * Put an isolator hub on side 'A' or 'B' with that side's ports: ports it already has keep their ids (and their labels when
+ * the count doesn't change); connections on ports the side doesn't have lose their port.
+ */
+function canSetSide(net, hub, side) {
+    var key = side === 'A' ? 'A' : 'B', labels = CAN_ISOLATOR_SIDES[key].ports, old = canHubPorts(hub);
+    hub.side = key;
+    if (old.length === labels.length) return;
+    old.slice(labels.length).forEach(function (p) { canRemovePort(net, hub, p.id); });
+    hub.ports = labels.map(function (l, i) { return { id: old[i] ? old[i].id : canId(), label: l }; });
+}
+
+/**
+ * Bridge an isolator hub to a hub of another network (other = null to unbridge): both become isolator sides, the other one on
+ * the opposite side; whatever either was bridged to before loses its bridge.
+ */
+function canSetBridge(nets, net, hub, other, otherHub) {
+    function drop(h) {
+        var b = canBridge(h, nets);
+        if (b && b.hub.bridge && b.hub.bridge.hub === h.id) delete b.hub.bridge;
+        delete h.bridge;
+    }
+    drop(hub);
+    if (!other || !otherHub || other === net) return;
+    drop(otherHub);
+    if (!canIsIsolator(hub)) canSetHubType(nets, net, hub, 'isolator', 'A');
+    otherHub.type = 'isolator';
+    canSetSide(other, otherHub, canIsolatorSide(hub).key === 'A' ? 'B' : 'A');
+    if (otherHub.termination === undefined) otherHub.termination = false;
+    hub.bridge = { net: other.id, hub: otherHub.id };
+    otherHub.bridge = { net: net.id, hub: hub.id };
+}
+
+// ---------------------------------------------------------------------------
+// Ports: every hub can have labelled ports, and each connection into a hub takes one
+// ---------------------------------------------------------------------------
+
+function canHubPorts(hub) { return hub && Array.isArray(hub.ports) ? hub.ports : []; }
+
+function canPort(hub, portId) {
+    return portId ? canHubPorts(hub).filter(function (p) { return p.id === portId; })[0] || null : null;
+}
+
+/** Add a port to a hub, labelled after the last one ("3" after "2", "4B" after "3B") or label. */
+function canAddPort(hub, label) {
+    var ports = hub.ports = canHubPorts(hub), last = ports.length ? ports[ports.length - 1].label : '';
+    var m = String(last).match(/^(.*?)(\d+)(\D*)$/);
+    var p = { id: canId(), label: label !== undefined ? label : m ? m[1] + (parseInt(m[2], 10) + 1) + m[3] : String(ports.length + 1) };
+    ports.push(p);
+    return p;
+}
+
+/** Remove a port; what was on it loses its port. */
+function canRemovePort(net, hub, portId) {
+    hub.ports = canHubPorts(hub).filter(function (p) { return p.id !== portId; });
+    canHubConnections(net, hub.id).forEach(function (c) { if (c.port === portId) canSetConnectionPort(c, ''); });
+}
+
+/**
+ * Connections into a hub, each taking one of its ports: [{ kind: 'device' | 'term' | 'feed' | 'link' | 'xpower', item, hub,
+ * port (id or ''), name }]. A CANisolator's bridge takes none. nets (optional) names the other networks' hubs of power links.
+ */
+function canHubConnections(net, hubId, nets) {
+    var out = [];
+    function add(kind, item, port, name) { out.push({ kind: kind, item: item, hub: hubId, port: port || '', name: name }); }
+    net.devices.forEach(function (d) { if (d.hub === hubId) add('device', d, d.port, d.name || '(no name)'); });
+    net.terminators.forEach(function (t) { if (t.hub === hubId) add('term', t, t.port, t.name || 'Terminator'); });
+    canFeeds(net).forEach(function (f) { if (f.to === 'hub:' + hubId) add('feed', f, f.port, f.name || 'Power feed'); });
+    net.hubLinks.forEach(function (l) {
+        var other = l.a === hubId ? l.b : l.b === hubId ? l.a : null, oh = canHub(net, other);
+        if (oh && canHub(net, hubId)) add('link', l, (l.ports || {})[hubId], 'link to ' + (oh.name || 'hub') + (l.data === false ? ' (power only)' : l.power === false ? ' (CAN only)' : ''));
+    });
+    canPowerLinks(net).forEach(function (l) {
+        if (l.hub !== hubId) return;
+        var o = (nets || []).filter(function (n) { return n.id === l.net; })[0], oh = o ? canHub(o, l.to) : null;
+        add('xpower', l, l.port, 'power to ' + (oh ? (o.name || 'CAN') + ' · ' + (oh.name || 'hub') : 'another network'));
+    });
+    return out;
+}
+
+/** Put a connection (from canHubConnections) on a port of its hub ('' = none). */
+function canSetConnectionPort(c, portId) {
+    if (c.kind === 'link') {
+        c.item.ports = c.item.ports || {};
+        if (portId) c.item.ports[c.hub] = portId; else delete c.item.ports[c.hub];
+    } else if (portId) c.item.port = portId;
+    else delete c.item.port;
+    c.port = portId || '';
+}
+
+/** Ports a hub's connections use (the CANisolator bridge uses none). */
+function canHubPortsUsed(net, hubId) {
+    return canHubConnections(net, hubId).length;
+}
+
+/** What is on each port of a hub: { portId: [connection] }, plus '' for connections not on a port. */
+function canPortMap(net, hub, nets) {
+    var map = { '': [] };
+    canHubPorts(hub).forEach(function (p) { map[p.id] = []; });
+    canHubConnections(net, hub.id, nets).forEach(function (c) { (map[c.port] && c.port ? map[c.port] : map['']).push(c); });
+    return map;
 }
 
 function canHub(net, id) {
@@ -101,16 +250,20 @@ function canPowerLinked(net, hubId, other, otherHub) {
 function canSetPowerLink(net, hubId, other, otherHub, on) {
     if (net === other) return;
     function set(n, h, o, oh) {
-        n.powerLinks = canPowerLinks(n).filter(function (l) { return !(l.hub === h && l.net === o.id && l.to === oh); });
-        if (on) n.powerLinks.push({ hub: h, net: o.id, to: oh });
+        var old = canPowerLinks(n).filter(function (l) { return l.hub === h && l.net === o.id && l.to === oh; })[0];
+        n.powerLinks = canPowerLinks(n).filter(function (l) { return l !== old; });
+        if (on) n.powerLinks.push(old || { hub: h, net: o.id, to: oh });
     }
     set(net, hubId, other, otherHub);
     set(other, otherHub, net, hubId);
 }
 
-/** Drop the other networks' power links to a network (or to one of its hubs) that is being removed. */
+/** Drop the other networks' power links and isolator bridges to a network (or to one of its hubs) that is being removed. */
 function canForgetPowerLinks(nets, netId, hubId) {
     nets.forEach(function (n) {
+        n.hubs.forEach(function (h) {
+            if (h.bridge && h.bridge.net === netId && (!hubId || h.bridge.hub === hubId)) delete h.bridge;
+        });
         if (!n.powerLinks) return;
         n.powerLinks = n.powerLinks.filter(function (l) { return !(l.net === netId && (!hubId || l.to === hubId)); });
     });
@@ -156,8 +309,9 @@ function canRemoveDevice(net, id) {
  * them. Power fed into a device reaches its hub when the device is powered through its CAN connection.
  * Returns { hubs: { hubId: true }, devices: { id: true } } for this network.
  */
-function canPowered(net, nets) {
+function canPowered(net, nets, opts) {
     nets = nets && nets.indexOf(net) >= 0 ? nets : [net];
+    opts = opts || {};   // feed: only this feed; cut: { hubId: true } isolator hubs whose bridge is left out
     var byId = {}, seen = {}, queue = [];
     nets.forEach(function (n) { byId[n.id] = n; });
     function reach(n, hubId) {
@@ -170,7 +324,7 @@ function canPowered(net, nets) {
     nets.forEach(function (n) {
         canFeeds(n).forEach(function (f) {
             var to = canFeedTarget(n, f);
-            if (!to) return;
+            if (!to || (opts.feed && opts.feed !== f)) return;
             if (to.hub) reach(n, to.hub.id);
             else {
                 fedDevices[n.id + '|' + to.device.id] = true;
@@ -185,6 +339,8 @@ function canPowered(net, nets) {
             if (l.a === id) reach(n, l.b); else if (l.b === id) reach(n, l.a);
         });
         canPowerLinks(n).forEach(function (l) { if (l.hub === id && byId[l.net]) reach(byId[l.net], l.to); });
+        var h = canHub(n, id);   // a CANisolator's ports all share +12 V and ground
+        if (canIsIsolator(h) && h.bridge && byId[h.bridge.net] && !(opts.cut && opts.cut[h.id])) reach(byId[h.bridge.net], h.bridge.hub);
     }
     var out = { hubs: {}, devices: {} };
     net.hubs.forEach(function (h) { if (seen[net.id + '|' + h.id]) out.hubs[h.id] = true; });
@@ -194,9 +350,29 @@ function canPowered(net, nets) {
     return out;
 }
 
-/** Terminations on the bus: devices with theirs on, and terminators plugged into a hub (or with no hubs to plug into). */
+/**
+ * Power feeds that reach each side of a CANisolator without crossing it: { here: [feed], there: [feed] }, or null when it isn't
+ * bridged. Feeds on both sides means two supplies tied together through the isolator (all its ports share +12 V and ground).
+ */
+function canBridgeFeeds(net, hub, nets) {
+    var b = canBridge(hub, nets);
+    if (!b) return null;
+    var cut = {}, all = [];
+    cut[hub.id] = cut[b.hub.id] = true;
+    nets.forEach(function (n) { canFeeds(n).forEach(function (f) { all.push(f); }); });
+    function reaching(n, h) {
+        return all.filter(function (f) { return canPowered(n, nets, { feed: f, cut: cut }).hubs[h.id]; });
+    }
+    return { here: reaching(net, hub), there: reaching(b.net, b.hub) };
+}
+
+/**
+ * Terminations on the bus: devices with theirs on, CANisolator sides with their onboard 120 Ω on, and terminators plugged into a
+ * hub (or with no hubs to plug into).
+ */
 function canTerminations(net) {
     return net.devices.filter(function (d) { return d.termination; }).length +
+        net.hubs.filter(function (h) { return canIsIsolator(h) && h.termination; }).length +
         net.terminators.filter(function (t) { return canHub(net, t.hub) || !net.hubs.length; }).length;
 }
 
@@ -232,7 +408,8 @@ function canNetworkChecks(net, members, nets) {
             : n === 1 ? 'Only one termination. A CAN bus needs a 120 Ω termination at each end — two in total (60 Ω across CAN-H/CAN-L).'
             : n + ' terminations: the bus measures ' + Math.round(120 / n) + ' Ω instead of 60 Ω. Keep exactly two, at the ends of the bus.');
     }
-    if (net.devices.length < 2) add('warning', net.name, 'A network needs at least two devices to talk to each other.');
+    // A CANisolator side is a node on its bus too.
+    if (net.devices.length + net.hubs.filter(canIsIsolator).length < 2) add('warning', net.name, 'A network needs at least two devices to talk to each other.');
     var names = {};
     net.hubs.concat(net.devices, net.terminators).forEach(function (x) {
         var k = String(x.name || '').trim().toLowerCase();
@@ -269,6 +446,32 @@ function canNetworkChecks(net, members, nets) {
             if (!h || !o || !canHub(o, l.to)) add('warning', h ? h.name : net.name, 'Power link to a hub in another network that no longer exists.');
         });
     }
+    net.hubs.forEach(function (h) {
+        if (!canIsIsolator(h)) return;
+        var side = canIsolatorSide(h), name = h.name || net.name;
+        var dataLinks = net.hubLinks.filter(function (l) { return l.data !== false && (l.a === h.id || l.b === h.id) && canHub(net, l.a) && canHub(net, l.b); }).length;
+        if (h.termination && dataLinks >= 2) {
+            add('warning', name, 'Onboard 120 Ω is on, but the bus carries on to ' + dataLinks + ' other hubs from here, so this side is not at an end of the bus.');
+        }
+        if (!h.bridge) {
+            add('warning', name, 'CANisolator side ' + side.label + ': pick the hub in the network on the other side of the bridge (' +
+                (side.key === 'A' ? '1B–5B' : '1A') + ').');
+            return;
+        }
+        if (!nets) return;
+        var b = canBridge(h, nets);
+        if (!b) { add('warning', name, 'Bridged to a hub that no longer exists.'); return; }
+        if (b.net === net) add('error', name, 'Both sides of the CANisolator are on this network: frames it forwards would loop. Each side needs its own network.');
+        var fed = b.net !== net ? canBridgeFeeds(net, h, nets) : null;
+        if (fed && fed.here.length && fed.there.length) {
+            var src = function (list) { return list.map(function (f) { return f.source || f.name || 'a feed'; }).join(', '); };
+            add('warning', name, 'Power from ' + src(fed.here) + ' (this side) and ' + src(fed.there) + ' (' + (b.net.name || 'the other side') +
+                ') is tied together through the CANisolator: all six ports share +12 V and ground. Feed it from one side only, unless the two are the same supply.');
+        }
+        if (!canIsIsolator(b.hub) || !b.hub.bridge || b.hub.bridge.hub !== h.id) add('warning', name, (b.hub.name || 'The other side') + ' in ' + b.net.name + ' is not bridged back to this hub.');
+        else if (canIsolatorSide(b.hub).key === side.key) add('error', name, 'Both sides are set to ' + side.label + '. One side is port 1A, the other ports 1B–5B.');
+    });
+    net.hubs.forEach(function (h) { canPortChecks(net, h, nets).forEach(function (c) { out.push(c); }); });
     var groups = canHubGroups(net);
     groups.slice(1).forEach(function (g) {
         var powerOnly = net.hubLinks.some(function (l) { return l.data === false && (g.indexOf(l.a) >= 0) !== (g.indexOf(l.b) >= 0); });
@@ -277,6 +480,37 @@ function canNetworkChecks(net, members, nets) {
             (powerOnly ? ' A power-only link doesn\'t carry CAN; if these hubs are a separate bus, put them in a network of their own and link their power.' : ''));
     });
     return members ? out.concat(canPinChecks(net, members)) : out;
+}
+
+/** A hub's ports: more connections than ports, connections not on a port or on one that is gone, two on one port. */
+function canPortChecks(net, h, nets) {
+    var out = [], ports = canHubPorts(h), name = h.name || net.name, iso = canIsIsolator(h);
+    function add(severity, message) { out.push({ severity: severity, where: name, message: message }); }
+    if (!ports.length) return out;
+    var conns = canHubConnections(net, h.id, nets), side = iso ? canIsolatorSide(h) : null;
+    if (conns.length > ports.length) {
+        add(iso ? 'error' : 'warning', conns.length + ' connections, but ' + (iso ? 'side ' + side.label + ' has ' : 'only ') + ports.length + ' port' +
+            (ports.length === 1 ? '' : 's') + (iso ? '' : ' labelled') + (iso && side.key === 'A' ? '. Put a hub on 1A, or move the busier bus to ports 1B–5B (Bus settings → Connectors → Swapped).'
+                : iso ? '. Add a hub on one of them.' : '.'));
+    }
+    var taken = {}, none = [], gone = [];
+    conns.forEach(function (c) {
+        if (!c.port) { none.push(c.name); return; }
+        var p = canPort(h, c.port);
+        if (!p) { gone.push(c.name); return; }
+        if (taken[p.id]) add('error', 'Port ' + (p.label || '(no label)') + ' is used by both ' + taken[p.id] + ' and ' + c.name + '.');
+        else taken[p.id] = c.name;
+    });
+    if (none.length) add('warning', 'Not on a port: ' + none.join(', ') + '.');
+    if (gone.length) add('warning', 'On a port that no longer exists: ' + gone.join(', ') + '.');
+    var labels = {};
+    ports.forEach(function (p) {
+        var k = String(p.label || '').trim().toLowerCase();
+        if (!k) add('warning', 'A port has no label.');
+        else if (labels[k]) add('warning', 'Port label "' + p.label + '" is used twice.');
+        labels[k] = true;
+    });
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -467,7 +701,15 @@ function canPowerPair(pts, title) {
     return '<g class="can-power"><title>' + hdEsc(title) + '</title>' + line(side(-2.6), CAN_PLUS_COLOR) + line(side(2.6), CAN_GND_COLOR) + '</g>';
 }
 
-var CAN_ITEM_HEIGHT = { device: CAN_ITEM_H, term: CAN_TERM_H, feed: CAN_TERM_H, xpower: CAN_TERM_H };
+var CAN_ITEM_HEIGHT = { device: CAN_ITEM_H, term: CAN_TERM_H, feed: CAN_TERM_H, xpower: CAN_TERM_H, bridge: CAN_TERM_H };
+var CAN_BRIDGE_COLOR = '#6a3d9a';
+
+/** The CANisolator bridge between the sides: a dashed line (frames cross only by its routes). */
+function canBridgeLine(pts, title) {
+    var p = pts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
+    return '<g class="can-bridge-line"><title>' + hdEsc(title) + '</title><polyline points="' + p + '" stroke="' + CAN_BRIDGE_COLOR +
+        '" stroke-width="2.5" stroke-dasharray="6 4" fill="none"/></g>';
+}
 var CAN_PIN_SHORT = { h: 'H', l: 'L', plus: '+', gnd: '\u2212' };
 
 /** Linked pins of some of an item's wires: [{ role, text }]. */
@@ -501,14 +743,15 @@ function canPinTitle(title, item, roles) {
 
 /**
  * A device, terminator, power feed or power link box (xpower: power shared with a hub of another network, item = { id: that
- * hub's id, name, source: "CAN 2 · Rear hub" }); (x, y) is its top-left corner.
+ * hub's id, name, source: "CAN 2 · Rear hub" }; bridge: the other side of a CANisolator, the same shape); (x, y) is its top-left corner.
  */
 function canItemBox(net, item, type, x, y) {
     var h = CAN_ITEM_HEIGHT[type], out = '<g class="can-item can-' + type + '" data-can-item="' + hdEsc(item.id) + '"><title>' +
         hdEsc(type === 'xpower' ? 'Power shared with ' + item.source + ' (no CAN data)'
+            : type === 'bridge' ? 'CANisolator bridge to ' + item.source + ': frames cross only through its routes; +12 V and ground shared'
             : item.name + (type === 'feed' && item.source ? ' — from ' + item.source : '') + (item.notes ? ' — ' + item.notes : '')) + '</title>' +
         '<rect class="box" x="' + x + '" y="' + y + '" width="' + CAN_ITEM_W + '" height="' + h + '" rx="4"/>' +
-        '<rect class="' + (type === 'feed' || type === 'xpower' ? 'can-feed-head' : 'head') + '" x="' + x + '" y="' + y + '" width="' + CAN_ITEM_W + '" height="20" rx="4"/>' +
+        '<rect class="' + (type === 'feed' || type === 'xpower' ? 'can-feed-head' : type === 'bridge' ? 'can-bridge-head' : 'head') + '" x="' + x + '" y="' + y + '" width="' + CAN_ITEM_W + '" height="20" rx="4"/>' +
         '<text class="title" x="' + (x + 8) + '" y="' + (y + 14) + '">' + hdEsc(hdClip(item.name || '(no name)', 23)) + '</text>';
     if (type === 'term') {
         // Resistor zig-zag and its value.
@@ -519,6 +762,8 @@ function canItemBox(net, item, type, x, y) {
             '<text x="' + (x + 58) + '" y="' + (y + 36) + '">120 Ω terminator</text>';
     } else if (type === 'feed') {
         out += '<text x="' + (x + 8) + '" y="' + (y + 36) + '">' + hdEsc(hdClip('Power from ' + (item.source || '?'), 28)) + '</text>';
+    } else if (type === 'bridge') {
+        out += '<text x="' + (x + 8) + '" y="' + (y + 36) + '">' + hdEsc(hdClip(item.source, 28)) + '</text>';
     } else if (type === 'xpower') {
         out += '<text x="' + (x + 8) + '" y="' + (y + 36) + '">' + hdEsc(hdClip('Shared with ' + item.source, 28)) + '</text>';
     } else {
@@ -531,6 +776,12 @@ function canItemBox(net, item, type, x, y) {
             (item.notes ? '<text class="sub" x="' + (x + 8) + '" y="' + (y + 50) + '">' + hdEsc(hdClip(item.notes, 30)) + '</text>' : '');
     }
     return out + '</g>';
+}
+
+/** A port's label beside a wire where it enters its hub. */
+function canPortLabel(port, x, y, anchor) {
+    return '<text class="can-port" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '"><title>Port ' + hdEsc(port.label || '') + '</title>' +
+        hdEsc(port.label || '?') + '</text>';
 }
 
 /** nets: all the system's networks, for power shared with them (optional). */
@@ -550,8 +801,17 @@ function canNetworkDiagram(net, nets) {
     canPowerLinks(net).forEach(function (l) {
         var o = (nets || []).filter(function (n) { return n.id === l.net; })[0], oh = o ? canHub(o, l.to) : null;
         if (attached[l.hub]) {
-            attached[l.hub].push({ item: { id: l.to, name: 'Power link', source: oh ? (o.name || 'CAN') + ' · ' + (oh.name || 'hub') : 'another network' },
+            attached[l.hub].push({ item: { id: l.to, name: 'Power link', port: l.port, source: oh ? (o.name || 'CAN') + ' · ' + (oh.name || 'hub') : 'another network' },
                 type: 'xpower' });
+        }
+    });
+    // The other side of a CANisolator: a bridge box beside its hub.
+    net.hubs.forEach(function (h) {
+        if (!canIsIsolator(h) || !attached[h.id]) return;
+        var b = canBridge(h, nets);
+        if (b || h.bridge) {
+            attached[h.id].push({ item: { id: b ? b.hub.id : 'gone', name: 'Bridge to ' + (b ? canIsolatorSide(b.hub).label + ' side' : '?'),
+                source: b ? (b.net.name || 'CAN') + ' · ' + (b.hub.name || 'hub') : 'a hub that no longer exists' }, type: 'bridge' });
         }
     });
 
@@ -583,6 +843,7 @@ function canNetworkDiagram(net, nets) {
         var c = cols[id], hub = canHub(net, id), mine = net.hubLinks.filter(function (l) { return l.a === id || l.b === id; });
         var links = mine.filter(function (l) { return l.data !== false; }).length, powerOnly = mine.length - links;
         var shared = c.up.concat(c.down).filter(function (it) { return it.type === 'xpower'; }).length;
+        var bridged = c.up.concat(c.down).filter(function (it) { return it.type === 'bridge'; }).length, iso = canIsIsolator(hub);
         function place(list, y, above) {
             var span = list.length * CAN_ITEM_W + (list.length - 1) * CAN_GAP, x0 = c.x + (c.w - span) / 2;
             list.forEach(function (it, i) {
@@ -590,8 +851,15 @@ function canNetworkDiagram(net, nets) {
                 var iy = above ? y + CAN_ITEM_H - h : y, y0 = above ? iy + h : hubY + CAN_HUB_H, y1 = above ? hubY : iy;
                 body += canItemBox(net, it.item, it.type, ix, iy);
                 boxes[it.item.id] = { x: ix, y: iy, h: h, above: above };
+                var port = it.type !== 'bridge' ? canPort(hub, it.item.port) : null;
+                // Left of a CAN pair (power runs on its right); right of power-only wires.
+                var onLeft = it.type === 'device' || it.type === 'term';
+                if (port) body += canPortLabel(port, onLeft ? cx - 7 : cx + 7, above ? hubY - 5 : hubY + CAN_HUB_H + 12, onLeft ? 'end' : 'start');
                 var title = it.item.name + ' ⇄ ' + hub.name, mid = (y0 + y1) / 2;
-                if (it.type === 'xpower') {
+                if (it.type === 'bridge') {
+                    wires += canBridgeLine(canSample([cx - 8, y0], [cx - 8, y1]), 'CANisolator bridge to ' + it.item.source + ' (routes only)') +
+                        canPowerPair(canSample([cx + 8, y0], [cx + 8, y1]), 'Power shared with ' + it.item.source);
+                } else if (it.type === 'xpower') {
                     wires += canPowerPair(canSample([cx, y0], [cx, y1]), 'Power shared with ' + it.item.source);
                 } else if (it.type === 'feed') {
                     wires += canPowerPair(canSample([cx, y0], [cx, y1]), canPinTitle(title + ' (power)', it.item, ['plus', 'gnd']));
@@ -612,10 +880,15 @@ function canNetworkDiagram(net, nets) {
         place(c.up, top, true);
         place(c.down, bottomY, false);
         c.up.concat(c.down).forEach(function (it) { if (it.type === 'device') deviceFeeds(it.item); });
-        body += '<g class="can-hub" data-can-item="' + hdEsc(id) + '"><title>' + hdEsc(hub.name + (hub.notes ? ' — ' + hub.notes : '')) + '</title>' +
+        var side = iso ? canIsolatorSide(hub) : null, nPorts = canHubPorts(hub).length, used = nPorts ? canHubPortsUsed(net, id) : 0;
+        body += '<g class="can-hub' + (iso ? ' can-hub-iso' : '') + '" data-can-item="' + hdEsc(id) + '"><title>' + hdEsc(hub.name +
+                (iso ? ' — CANisolator side ' + side.label + ' (ports ' + side.ports.join(', ') + '), onboard 120 Ω ' + (hub.termination ? 'on' : 'off') : '') +
+                (hub.notes ? ' — ' + hub.notes : '')) + '</title>' +
             '<rect class="can-hub-box" x="' + c.x + '" y="' + hubY + '" width="' + c.w + '" height="' + CAN_HUB_H + '" rx="6"/>' +
-            '<text class="title" x="' + (c.x + 10) + '" y="' + (hubY + 17) + '">' + hdEsc(hub.name || '(no name)') + '</text>' +
-            '<text class="sub" x="' + (c.x + 10) + '" y="' + (hubY + 31) + '">' + hdEsc(hdClip(['Hub · ' + (c.up.length + c.down.length - shared) + ' connected',
+            '<text class="title" x="' + (c.x + 10) + '" y="' + (hubY + 17) + '">' + hdEsc(iso ? hdClip(hub.name || '(no name)', Math.floor((c.w - 96) / 7)) : hub.name || '(no name)') + '</text>' +
+            (iso ? '<rect class="' + (hub.termination ? 'can-term-on' : 'can-term-off') + '" x="' + (c.x + c.w - 72) + '" y="' + (hubY + 6) + '" width="64" height="16" rx="8"/>' +
+                '<text class="can-term-text" x="' + (c.x + c.w - 40) + '" y="' + (hubY + 18) + '" text-anchor="middle">' + (hub.termination ? '120 Ω on' : 'Term off') + '</text>' : '') +
+            '<text class="sub" x="' + (c.x + 10) + '" y="' + (hubY + 31) + '">' + hdEsc(hdClip([iso ? 'CANisolator ' + side.label : nPorts ? 'Hub' : 'Hub · ' + (c.up.length + c.down.length - shared - bridged) + ' connected', nPorts ? 'ports ' + used + '/' + nPorts : '',
                 links ? links + ' hub link' + (links === 1 ? '' : 's') : '', powerOnly + shared ? powerOnly + shared + ' power link' + (powerOnly + shared === 1 ? '' : 's') : '',
                 powered.hubs[id] ? 'powered' : ''].filter(Boolean).join(' · '), Math.floor((c.w - 20) / 5.2))) + '</text></g>';
     });
@@ -623,16 +896,21 @@ function canNetworkDiagram(net, nets) {
     // with the power wires beside it when power reaches it; a power-only link is the power wires alone.
     var under = 0, linkY = hubY + CAN_HUB_H / 2;
     net.hubLinks.forEach(function (l) {
-        var a = cols[l.a], b = cols[l.b];
+        var a = cols[l.a], b = cols[l.b], aId = l.a, bId = l.b;
         if (!a || !b) return;
-        if (a.x > b.x) { var t = a; a = b; b = t; }
+        if (a.x > b.x) { var t = a; a = b; b = t; aId = l.b; bId = l.a; }
         var title = canHub(net, l.a).name + ' ⇄ ' + canHub(net, l.b).name, data = l.data !== false;
         var power = l.power !== false && (!data || powered.hubs[l.a]), off = data ? 12 : 0;
+        var pa = canPort(canHub(net, aId), (l.ports || {})[aId]), pb = canPort(canHub(net, bId), (l.ports || {})[bId]);
         if (Math.abs(order.indexOf(l.a) - order.indexOf(l.b)) === 1) {
+            if (pa) body += canPortLabel(pa, a.x + a.w + 4, linkY - 9, 'start');
+            if (pb) body += canPortLabel(pb, b.x - 4, linkY - 9, 'end');
             if (data) wires += canTwistedPair(canSample([a.x + a.w, linkY], [b.x, linkY]), title);
             if (power) wires += canPowerPair(canSample([a.x + a.w, linkY + off], [b.x, linkY + off]), title + (data ? ' (power)' : ' (power only, no CAN)'));
         } else {
             var dip = maxBottom + 40 + 24 * under++, p0 = [a.x + a.w / 2, hubY + CAN_HUB_H], p1 = [b.x + b.w / 2, hubY + CAN_HUB_H];
+            if (pa) body += canPortLabel(pa, p0[0] - 8, p0[1] + 12, 'end');
+            if (pb) body += canPortLabel(pb, p1[0] + 8, p1[1] + 12, 'start');
             if (data) wires += canTwistedPair(canSample(p0, p1, [p0[0], dip], [p1[0], dip]), title);
             if (power) {
                 var q0 = [p0[0] + off, p0[1]], q1 = [p1[0] - off, p1[1]];
@@ -667,8 +945,9 @@ function canNetworkDiagram(net, nets) {
         key(144, CAN_PLUS_COLOR, '+12 V') + key(216, CAN_GND_COLOR, 'GND') + '<text class="sub" x="0" y="28">CAN wires twisted; power alongside</text></g>';
     var style = '<style>.can-hub-box{fill:#e3ecf7;stroke:#3a5f8a;stroke-width:1.5}.can-term-on{fill:#e8f5e9;stroke:#2e7d32}' +
         '.can-term-off{fill:#f2f2f2;stroke:#aaa}.can-term-text{font-size:10px}.can-bad{fill:#c62828;font-weight:bold}' +
-        '.can-pin{font-size:9px;fill:#333}.can-pwr{fill:#ffebee;stroke:#d32f2f}.can-pwr-text{fill:#b71c1c;font-weight:bold}.can-feed-head{fill:#ffe3e3;stroke:#555;stroke-width:1}' +
-        '.can-item,.can-hub{cursor:pointer}.can-item:hover .head,.can-item:hover .can-feed-head,.can-hub:hover rect{stroke:#E31837;stroke-width:2}</style>';
+        '.can-pin{font-size:9px;fill:#333}.can-port{font-size:10px;font-weight:bold;fill:#3a5f8a}.can-pwr{fill:#ffebee;stroke:#d32f2f}.can-pwr-text{fill:#b71c1c;font-weight:bold}.can-feed-head{fill:#ffe3e3;stroke:#555;stroke-width:1}' +
+        '.can-hub-iso .can-hub-box{fill:#efe7f7;stroke:' + CAN_BRIDGE_COLOR + '}.can-bridge-head{fill:#e6dcf2;stroke:#555;stroke-width:1}' +
+        '.can-item,.can-hub{cursor:pointer}.can-item:hover .head,.can-item:hover .can-feed-head,.can-item:hover .can-bridge-head,.can-hub:hover rect{stroke:#E31837;stroke-width:2}</style>';
     return { svg: hdSvg(width, height, style + head + wires + body), width: width, height: height };
 }
 
@@ -678,5 +957,8 @@ if (typeof module !== 'undefined' && module.exports) {
         canRemoveHub: canRemoveHub, canRemoveDevice: canRemoveDevice, canFeeds: canFeeds, canFeedTarget: canFeedTarget,
         canPowered: canPowered, canPowerPair: canPowerPair, canHubLink: canHubLink, canHubPowerLinked: canHubPowerLinked,
         canPowerLinks: canPowerLinks, canPowerLinked: canPowerLinked, canSetPowerLink: canSetPowerLink, canForgetPowerLinks: canForgetPowerLinks, canPinRoles: canPinRoles, canFunctionRole: canFunctionRole, canNetBus: canNetBus,
+        canIsIsolator: canIsIsolator, canIsolatorSide: canIsolatorSide, canBridge: canBridge, canSetHubType: canSetHubType, canSetBridge: canSetBridge,
+        canHubPortsUsed: canHubPortsUsed, canPortChecks: canPortChecks, canHubPorts: canHubPorts, canPort: canPort, canAddPort: canAddPort, canRemovePort: canRemovePort,
+        canHubConnections: canHubConnections, canSetConnectionPort: canSetConnectionPort, canPortMap: canPortMap, canSetSide: canSetSide, canBridgeFeeds: canBridgeFeeds, CAN_ISOLATOR_SIDES: CAN_ISOLATOR_SIDES,
         canPinText: canPinText, canFindPin: canFindPin, canSuggestPins: canSuggestPins, canRenameConnector: canRenameConnector, canPinUses: canPinUses, canDeviceBitrate: canDeviceBitrate, canTwistedPair: canTwistedPair, canSample: canSample };
 }
