@@ -210,4 +210,8 @@ tr.issue-row li.issue-warning .issue-text { color: #ffb74d; }
 .can-ports-cell { min-width: 220px; }
 .can-port-row { display: flex; align-items: center; gap: 6px; padding: 1px 0; font-size: 0.85rem; }
 .can-table .can-port-row .can-port-label { width: 64px; min-width: 64px; flex: none; }
-.can-hub-cell select + select, .can-link select.can-port-input { margin-left: 4px; }
+.can-hub-cell { white-space: nowrap; }
+.can-hub-cell > select:first-child { max-width: 170px; text-overflow: ellipsis; }
+/* Fixed width: the closed select shows the port; the open list shows what else is on each one. */
+.can-table select.can-port-input { width: 92px; margin-left: 4px; text-overflow: ellipsis; }
+.can-table select[data-field="bridge"] { max-width: 230px; text-overflow: ellipsis; }

@@ -2073,7 +2073,7 @@ function canHubTypeHtml(net, h) {
     return html + ' <label class="check-label"><input type="checkbox"' + attrs('termination', 'Onboard 120 Ω termination') + (h.termination ? ' checked' : '') +
         '> Onboard 120 Ω on</label><br>' +
         '<select' + attrs('bridge', 'Other side of the CANisolator') + '>' + other + '</select>' +
-        (b ? ' <span class="muted" title="All six ports share +12 V and ground: power fed into either side reaches both">+12 V / GND shared with it</span>' : '');
+        (b ? '<div class="hint" title="All six ports share +12 V and ground: power fed into either side reaches both">+12 V / GND shared with the other side</div>' : '');
 }
 
 /** A connection into a hub (from canHubConnections) as a key for the page: "device:<id>", "link:<other hub>", "xpower:<net>|<hub>". */
@@ -2089,13 +2089,13 @@ function canPortSelect(net, hubId, key) {
     if (!me) return '';
     var opts = ports.map(function (p) {
         var on = conns.filter(function (c) { return c !== me && c.port === p.id; }).map(function (c) { return c.name; });
-        var suffix = on.length ? ' — ' + on.join(', ') : '';
+        var suffix = on.length ? ' · ' + hdClip(on.join(', '), 24) : '';   // what else is on it, kept short
         return '<option value="' + esc(p.id) + '" data-port-opt="' + esc(p.id) + '" data-suffix="' + esc(suffix) + '"' + (p.id === me.port ? ' selected' : '') + '>' +
             esc((p.label || '(no label)') + suffix) + '</option>';
     }).join('');
     if (me.port && !canPort(hub, me.port)) opts += '<option value="' + esc(me.port) + '" selected>(port removed)</option>';
     return ' <select class="can-port-input" data-net="' + esc(net.id) + '" data-hub="' + esc(hubId) + '" data-conn="' + esc(key) + '" aria-label="Port on ' +
-        esc(hub.name || 'hub') + '"><option value="">No port</option>' + opts + '</select>';
+        esc(hub.name || 'hub') + '" title="' + esc(me.port && canPort(hub, me.port) ? 'Port ' + canPort(hub, me.port).label + ' on ' + (hub.name || 'hub') : 'Port on ' + (hub.name || 'hub')) + '"><option value="">No port</option>' + opts + '</select>';
 }
 
 /** The Ports cell of a hub: each port's label and what is on it; add and remove ports (a CANisolator's are fixed). */
