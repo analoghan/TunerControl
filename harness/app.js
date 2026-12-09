@@ -1464,7 +1464,7 @@ function pdfCanHtml(net) {
     function hubName(id) { var h = id ? net.hubs.filter(function (x) { return x.id === id; })[0] : null; return h ? esc(h.name) : 'Not connected'; }
     var speed = canBitrate(net.bitrate), checks = canNetworkChecks(net, systemMembers(), canNetworks());
     var html = '<div class="pr-block"><h3>' + esc(net.name) + '</h3><p class="pr-note"><strong>Speed:</strong> ' + esc(speed ? canBitrateText(speed) : 'not set') +
-        ' · <strong>Terminations:</strong> ' + canTerminations(net) + (net.notes ? ' · ' + esc(net.notes) : '') + '</p>';
+        ' · <strong>Terminations:</strong> ' + esc(canTerminationText(net)) + (net.notes ? ' · ' + esc(net.notes) : '') + '</p>';
     function pins(item, isFeed) {
         return canPinRoles(item, isFeed).map(function (r) {
             var ref = (item.pins || {})[r];
@@ -2059,20 +2059,21 @@ function canHubTypeHtml(net, h) {
         }).join('') + '</select>';
     if (!iso) return html;
     var b = canBridge(h, canNetworks()), cur = b ? b.net.id + '|' + b.hub.id : '';
-    var other = '<option value="">Other side: not set</option>';
-    canNetworks().forEach(function (n) {
-        if (n === net) return;
-        other += '<optgroup label="' + esc(n.name || 'CAN') + '">' + n.hubs.map(function (oh) {
-            var val = n.id + '|' + oh.id;
-            return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc((oh.name || '(no name)') +
-                (canIsIsolator(oh) ? ' (' + canIsolatorSide(oh).label + ')' : '')) + '</option>';
-        }).join('') + '<option value="new|' + esc(n.id) + '">New hub in ' + esc(n.name || 'CAN') + '</option></optgroup>';
+    // The other side: a hub in this network (the network is then split into two bus segments) or in another one.
+    var other = '<option value="">Other side: not set</option>', opposite = side.key === 'A' ? '1B–5B' : '1A';
+    [net].concat(canNetworks().filter(function (n) { return n !== net; })).forEach(function (n) {
+        other += '<optgroup label="' + esc(n === net ? 'This network (' + (n.name || 'CAN') + ')' : n.name || 'CAN') + '">' +
+            '<option value="new|' + esc(n.id) + '">New ' + opposite + ' hub' + (n === net ? ' in this network' : ' in ' + esc(n.name || 'CAN')) + '</option>' +
+            n.hubs.filter(function (oh) { return oh !== h; }).map(function (oh) {
+                var val = n.id + '|' + oh.id;
+                return '<option value="' + esc(val) + '"' + (val === cur ? ' selected' : '') + '>' + esc((oh.name || '(no name)') +
+                    (canIsIsolator(oh) ? ' (' + canIsolatorSide(oh).label + ')' : '')) + '</option>';
+            }).join('') + '</optgroup>';
     });
     return html + ' <label class="check-label"><input type="checkbox"' + attrs('termination', 'Onboard 120 Ω termination') + (h.termination ? ' checked' : '') +
         '> Onboard 120 Ω on</label><br>' +
         '<select' + attrs('bridge', 'Other side of the CANisolator') + '>' + other + '</select>' +
-        (b ? ' <span class="muted" title="All six ports share +12 V and ground: power fed into either side reaches both">+12 V / GND shared with it</span>' : '') +
-        (canNetworks().length < 2 ? ' <span class="muted">Add a network for the other side of the bridge.</span>' : '');
+        (b ? ' <span class="muted" title="All six ports share +12 V and ground: power fed into either side reaches both">+12 V / GND shared with it</span>' : '');
 }
 
 /** A connection into a hub (from canHubConnections) as a key for the page: "device:<id>", "link:<other hub>", "xpower:<net>|<hub>". */
@@ -2230,6 +2231,11 @@ function canNetworkHtml(net) {
             });
             return '<tr><td>' + canInput(net, 'hub', h, 'name', ' aria-label="Hub name"') + '</td><td>' + canHubTypeHtml(net, h) + '</td>' +
                 '<td class="can-ports-cell">' + canPortsHtml(net, h) + '</td><td>' + (others.length ? others.map(function (o) {
+                var bridged = (h.bridge && h.bridge.net === net.id && h.bridge.hub === o.id) || (o.bridge && o.bridge.net === net.id && o.bridge.hub === h.id);
+                if (bridged && !canHubLink(net, h.id, o.id)) {
+                    return '<span class="can-link"><span data-hub-name="' + esc(o.id) + '">' + esc(o.name || '(no name)') + '</span>: ' +
+                        '<span class="muted" title="The other side of the CANisolator: frames cross only through its routes; +12 V and ground shared">CANisolator bridge</span></span>';
+                }
                 return '<span class="can-link"><span data-hub-name="' + esc(o.id) + '">' + esc(o.name || '(no name)') + '</span>: ' +
                     tick(o, 'link', canHubLinked(net, h.id, o.id), 'CAN') + ' ' + tick(o, 'linkpower', canHubPowerLinked(net, h.id, o.id), 'Power') +
                     (canHubLink(net, h.id, o.id) ? canPortSelect(net, h.id, 'link:' + o.id) : '') + '</span>';
