@@ -9,6 +9,9 @@
  *   TUNERCONTROL_DB      SQLite file (default <repo>/data/tunercontrol.db)
  *   TUNERCONTROL_TOKEN   if set, every /api request except /api/health needs
  *                        "Authorization: Bearer <token>"
+ *   TUNERCONTROL_TLS_CERT, TUNERCONTROL_TLS_KEY
+ *                        PEM certificate and key files: serve HTTPS instead of HTTP (pages need a secure context for USB/Web
+ *                        Serial — the CANisolator tool — on any computer but the server; see server/README.md)
  *
  * API
  *   GET    /api/health                       { ok, auth, parserVersion }
@@ -51,6 +54,7 @@
 'use strict';
 
 var http = require('http');
+var https = require('https');
 var fs = require('fs');
 var path = require('path');
 var crypto = require('crypto');
@@ -62,6 +66,7 @@ var PORT = parseInt(process.env.PORT || '8080', 10);
 var HOST = process.env.HOST || '127.0.0.1';
 var DB_FILE = process.env.TUNERCONTROL_DB || path.join(ROOT, 'data', 'tunercontrol.db');
 var TOKEN = process.env.TUNERCONTROL_TOKEN || '';
+var TLS_CERT = process.env.TUNERCONTROL_TLS_CERT || '', TLS_KEY = process.env.TUNERCONTROL_TLS_KEY || '';
 
 var MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
 var MAX_JSON_BYTES = 512 * 1024 * 1024;
@@ -373,8 +378,9 @@ function handleStatic(req, res, url) {
 // Startup
 // =========================================================================
 
-function createServer(store) {
-    return http.createServer(function (req, res) {
+/** tls = { cert, key } (PEM text or Buffers) for HTTPS; omit for HTTP. */
+function createServer(store, tls) {
+    var handler = function (req, res) {
         var url = new URL(req.url, 'http://localhost');
         Promise.resolve().then(function () {
             return url.pathname === '/api' || url.pathname.indexOf('/api/') === 0
@@ -387,16 +393,25 @@ function createServer(store) {
             if (url.pathname.indexOf('/api') === 0) sendJson(req, res, status, { error: err.message || 'Server error' });
             else send(req, res, status, Buffer.from(status === 404 ? 'Not found' : 'Error'), 'text/plain; charset=utf-8');
         });
-    });
+    };
+    return tls ? https.createServer({ cert: tls.cert, key: tls.key }, handler) : http.createServer(handler);
+}
+
+/** The TLS files from the environment, or null for HTTP. Both or neither must be set. */
+function tlsFromEnv() {
+    if (!TLS_CERT && !TLS_KEY) return null;
+    if (!TLS_CERT || !TLS_KEY) throw new Error('Set both TUNERCONTROL_TLS_CERT and TUNERCONTROL_TLS_KEY (PEM files) for HTTPS, or neither.');
+    return { cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY) };
 }
 
 if (require.main === module) {
     var store = new TuneStore(DB_FILE);
     var updated = store.reparseStale();
     if (updated) console.log('Re-parsed ' + updated + ' stored package(s) with the current parser');
-    var server = createServer(store);
+    var tls = tlsFromEnv();
+    var server = createServer(store, tls);
     server.listen(PORT, HOST, function () {
-        console.log('TunerControl listening on http://' + HOST + ':' + PORT + ' (database ' + DB_FILE + ')' +
+        console.log('TunerControl listening on ' + (tls ? 'https' : 'http') + '://' + HOST + ':' + PORT + ' (database ' + DB_FILE + ')' +
             (TOKEN ? ', API token required' : ''));
         if (!TOKEN && HOST !== '127.0.0.1' && HOST !== 'localhost') {
             console.warn('Warning: listening beyond localhost without TUNERCONTROL_TOKEN — anyone who can reach this port can read and change tune data.');

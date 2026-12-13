@@ -57,7 +57,7 @@ function zcFields(list, streams, dir) {
         var used = f.is_active === 1 && f.width > 0;
         var bits = used ? ((f.byte_order & 1) === 1 ? cbZestekLittle(f.start_position, f.width) : cbMsbSeq(f.start_position, f.width)) : [];
         return { index: i, name: f.name || '', active: used, stream: f.stream_id, id: s ? s.id : null, ext: s ? s.ext : false,
-                 streamDir: s ? s.dir : null, dir: dir, width: f.width, bits: bits,
+                 streamDir: s ? s.dir : null, dir: dir, width: f.width, bits: bits, intel: (f.byte_order & 1) === 1,
                  scale: { multiplier: f.multiplier, division: f.division, offset: f.offset },
                  inFrame: s ? bits.every(function (b) { return b.byte < s.size; }) : false };
     });
@@ -120,7 +120,9 @@ function zcParse(json) {
         streams: streams.filter(function (s) { return s.dir; }),
         outputs: outBool.concat(outInt.map(function (f) { return Object.assign(f, { integer: true }); })).filter(function (f) { return f.active; }),
         inputs: inBool.concat(inInt.map(function (f) { return Object.assign(f, { integer: true }); })).filter(function (f) { return f.active; }),
-        keys: keys, controls: controls, warnings: warnings
+        keys: keys, controls: controls, warnings: warnings,
+        // For the planner: unused output slots (Zestek Workstation's output list) and the positions each send stream already uses.
+        freeOutputs: outBool.filter(function (f) { return !f.active; }).map(function (f) { return f.index; })
     };
 }
 

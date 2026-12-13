@@ -12,7 +12,7 @@ var assert = require('assert');
 var ROOT = __dirname + '/../';
 
 var ctx = vm.createContext({ console: console, Math: Math, JSON: JSON });
-['car-config/can-bits.js', 'car-config/zestek-config.js', 'car-config/isolator-config.js', 'car-config/dash-map.js', 'car-config/car-check.js'].forEach(function (f) {
+['car-config/can-bits.js', 'car-config/zestek-config.js', 'car-config/isolator-config.js', 'car-config/dash-map.js', 'car-config/car-check.js', 'car-config/car-names.js', 'car-config/car-plan.js', 'car-config/config-diff.js', 'lib/ld-parser.js', 'log-viewer/log-file.js', 'car-config/wheel-log.js', 'car-config/dbc-export.js'].forEach(function (f) {
     vm.runInContext(fs.readFileSync(ROOT + f, 'utf8'), ctx, { filename: f });
 });
 var C = ctx;
@@ -188,6 +188,175 @@ test('cross-check: the whitelist facing away from the M1, OEM Adapter keys, and 
     assert.ok(find(r, /FIRMWARE20 reads bits the wheel does not send/).length, 'bit 12 of 0x178 is not a wheel output');
     var safe = C.ccAnalyze({ zestek: C.zcParse(zscp()), isolator: C.icParse(isolator(0)), m1: m1(), dash: null });
     assert.strictEqual(find(safe, /Unrouted frames/).length, 0);
+});
+
+test('cross-check: a copy step reading the wheel frame from the wrong bus, and what a missing source does', function () {
+    var iso = isolator();
+    iso.settings.xforms[0].ops[1].srcBus = 0;    // reads 0x178 from bus A; the wheel is on B
+    iso.settings.xforms[0].ops[1].srcStart = 0;  // inside the 2-byte frame, so only the bus is wrong
+    var r = C.ccAnalyze({ zestek: C.zcParse(zscp()), isolator: C.icParse(iso), m1: m1(), dash: null });
+    var f = find(r, /reads 0x178 from the wrong bus/);
+    assert.strictEqual(f.length, 1, JSON.stringify(r.findings.map(function (x) { return x.title; })));
+    assert.ok(/sends it on bus B/.test(f[0].text) && /always writes 0/.test(f[0].text) && /a Bus B frame/.test(f[0].text), f[0].text);
+    var ops = C.icParse(iso).transforms[0].ops;
+    assert.ok(/writes 0/.test(C.icMissingEffect(ops[1])));
+    ops[1].flags = 0;
+    assert.strictEqual(C.icMissingEffect(ops[1]), 'drops the whole frame');
+    ops[1].flags = 1;
+    assert.ok(/skips the step/.test(C.icMissingEffect(ops[1])));
+    iso.settings.xforms[0].ops[1].srcBus = 2;    // this frame: no cache, no bus
+    var self = C.icParse(iso).transforms[0].ops[1].src;
+    assert.ok(self.fromThisFrame && self.bus === null);
+});
+
+test('cross-check: CAN speeds per bus, from the isolator, the M1, the wheel and the dash', function () {
+    assert.deepStrictEqual([C.ccKbit(500000), C.ccKbit('1Mbps'), C.ccKbit('500 kbit/s'), C.ccKbit('125kbps'), C.ccKbit(null)], [500, 1000, 500, 125, null]);
+    var model = m1();
+    model.busRates = { 'CAN Bus 2': '500kbps' };
+    var ok = C.ccAnalyze({ zestek: C.zcParse(zscp()), isolator: C.icParse(isolator()), m1: model, dash: C.DASH_MAP });
+    assert.strictEqual(find(ok, /CAN speeds differ/).length, 0);
+    assert.strictEqual(ok.speeds.length, 5);
+    model.busRates['CAN Bus 2'] = '1Mbps';
+    var j = zscp(); j.can_config.bit_rate = 2;  // 250 kbit/s
+    var bad = C.ccAnalyze({ zestek: C.zcParse(j), isolator: C.icParse(isolator()), m1: model, dash: C.DASH_MAP });
+    var f = find(bad, /CAN speeds differ/);
+    assert.deepStrictEqual(plain(f.map(function (x) { return x.title; })), ['CAN speeds differ on bus A', 'CAN speeds differ on bus B']);
+    assert.ok(/M1 CAN Bus 2 1 Mbit\/s/.test(f[0].text) && /Set them all to 500 kbit\/s/.test(f[0].text), f[0].text);
+    assert.ok(/Zestek wheel 250 kbit\/s/.test(f[1].text), f[1].text);
+});
+
+test('wheel names for the M1 Config Viewer: each FIRMWARE channel the wheel reaches, with your caption', function () {
+    var car = { zestek: { model: C.zcParse(zscp()) }, isolator: { model: C.icParse(isolator()) }, dash: null, captions: { 'button-1': 'Horn' } };
+    var names = plain(C.cnFirmwareNames(car, m1()));
+    assert.deepStrictEqual(Object.keys(names).sort(), ['FIRMWARE10', 'FIRMWARE12', 'FIRMWARE16']);
+    assert.deepStrictEqual(names.FIRMWARE10.map(function (w) { return [w.control, w.caption, w.output]; }), [['Button 1', 'Horn', 'Horn']]);
+    assert.ok(/route 2/.test(names.FIRMWARE10[0].how));
+    assert.deepStrictEqual(plain(C.cnFirmwareNames({ zestek: null }, m1())), {});
+});
+
+/** m1() plus its receive messages as M1 Tune has them: Message 1 = 0x2B2 (byte 0 used), Message 3 = 0x178 (4 of 8 signals used). */
+function m1WithMessages(firmware) {
+    var m = m1(), slot = function (n, start, len) { return { n: n, start: start, length: len, resource: len ? 'Firmware x' : 'Display Only', used: len > 0 }; };
+    var free = function (from) { var a = []; for (var i = from; i <= 8; i++) a.push(slot(i, 0, 0)); return a; };
+    m.messages = [
+        { n: 1, bus: 'CAN Bus 2', id: 0x2B2, ext: false, format: 'Big Endian', signals: [slot(1, 0, 8)].concat(free(2)) },
+        { n: 3, bus: 'CAN Bus 2', id: 0x178, ext: false, format: 'Big Endian', signals: [slot(1, 0, 1), slot(2, 2, 1), slot(3, 6, 1), slot(4, 12, 1)].concat(free(5)) }
+    ];
+    m.freeFirmware = firmware || [7, 8, 9];
+    return m;
+}
+
+test('planner: free slots in the message that reads the wheel frame, then a copy into another frame through the isolator', function () {
+    var z = C.zcParse(zscp()), iso = C.icParse(isolator());
+    var plan = C.cpPlan({ zestek: z, isolator: iso, m1: m1WithMessages(), sides: { m1: 'A', zestek: 'B', dash: 'B' } }, 2);
+    assert.deepStrictEqual(plain(plan.spare.firmware), [7, 8, 9]);
+    assert.deepStrictEqual(plain(plan.options.map(function (o) { return [o.kind, o.capacity]; })), [['direct', 3], ['copy', 3]]);
+    var d = plan.options[0];
+    // Free positions in 0x178 (Horn 0, CruiseOn 2, TwoStep 6, Spare 9 are taken): 1 and 3; M1 Big Endian start = position.
+    assert.deepStrictEqual(plain(d.rows.map(function (r) { return [r.position, r.wheel, r.signal, r.start, r.firmware]; })),
+        [[1, '0x178 B0 bit 6', 'Message 3 · Signal 5', 1, 7], [3, '0x178 B0 bit 4', 'Message 3 · Signal 6', 3, 8]]);
+    assert.ok(!d.zestek.some(function (t) { return /raise the size/.test(t); }), 'inside the 2-byte frame');
+    var c = plan.options[1];
+    // 0x2B2 B0 is read by the M1, B3 is written by the old copy from 0x178 (replaced): first free byte = B1; the wheel's first whole free byte = B2.
+    assert.deepStrictEqual(plain(c.rows.map(function (r) { return [r.position, r.wheel, r.frame, r.start]; })),
+        [[16, '0x178 B2 bit 7', '0x2B2 B1 bit 7', 8], [17, '0x178 B2 bit 6', '0x2B2 B1 bit 6', 9]]);
+    assert.ok(c.zestek.some(function (t) { return /raise the size from 2 to 3 bytes/.test(t); }));
+    assert.ok(c.isolator.some(function (t) { return /delete step 2 /.test(t); }), JSON.stringify(c.isolator));
+    assert.ok(c.isolator.some(function (t) { return /a Bus B frame” 0x178, Intel, start 16, length 8 → destination Intel, start 8/.test(t); }), JSON.stringify(c.isolator));
+    assert.ok(c.cautions.some(function (t) { return /does not use 0x2B2 B1/.test(t); }));
+});
+
+test('planner: full messages and no FIRMWARE channels leave no room, and Little Endian start bits', function () {
+    var z = C.zcParse(zscp()), iso = C.icParse(isolator());
+    var none = C.cpPlan({ zestek: z, isolator: iso, m1: m1WithMessages([]), sides: { m1: 'A', zestek: 'B' } }, 1);
+    assert.ok(none.options.every(function (o) { return o.capacity === 0 && o.full; }));
+    var m = m1WithMessages();
+    m.messages[0].format = 'Little Endian';
+    var c = C.cpPlan({ zestek: z, isolator: iso, m1: m, sides: { m1: 'A', zestek: 'B' } }, 1).options.filter(function (o) { return o.kind === 'copy'; })[0];
+    assert.strictEqual(c.rows[0].start, 15, 'Intel: B1 bit 7 = start 15');
+});
+
+test('compare versions: isolator routes keyed by ID and direction, so inserting a row changes nothing else', function () {
+    var a = isolator(), b = isolator();
+    b.settings.def[1] = 0;
+    b.settings.xforms[0].ops[1].srcBus = 0;
+    b.settings.routes.unshift({ first: 0x100, last: 0, ext: 0, dir: 2, action: 1, xf: 0, minMs: 0, onChange: 0, hbMs: 0, note: 'Block' });
+    var d = plain(C.cdCompare('isolator', C.icParse(a), C.icParse(b)));
+    assert.deepStrictEqual(d.map(function (x) { return x.change + ' ' + x.key; }),
+        ['changed Unrouted B → A', 'added Route 0x100 B → A', 'changed Transform “ABS + wheel” step 2']);
+    assert.ok(/bus B/.test(d[2].before) && /bus A/.test(d[2].after), JSON.stringify(d[2]));
+    assert.deepStrictEqual(plain(C.cdCompare('isolator', C.icParse(a), C.icParse(a))), []);
+});
+
+test('compare versions: Zestek outputs, buttons, streams and lights', function () {
+    var a = zscp(), b = zscp();
+    b.can_config.stream_config[0].size = 3;
+    b.can_config.out_boolean_data[6] = field('NewButton', 0, 16);
+    b.key_config[2].config_buffer = [6, 0, 0, 255];
+    b.single_led_config = [{ color: [{ power_off: 0, rgb: [255, 0, 0] }, { power_off: 1, rgb: [0, 0, 0] }] }];
+    var d = plain(C.cdCompare('zestek', C.zcParse(a), C.zcParse(b)));
+    assert.deepStrictEqual(d.map(function (x) { return x.change + ' ' + x.key; }),
+        ['changed Stream 1', 'added Output 7', 'changed Button 3', 'added Button 1 light']);
+    assert.strictEqual(d[1].after, 'NewButton · 0x178 B2 bit 7');
+    assert.strictEqual(d[3].section, 'Lights');
+});
+
+test('dash map: tools/sync-dash-map.js reads the dash README tables and CAN speed', function () {
+    var os = require('os'), path = require('path'), cp = require('child_process');
+    var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dash-'));
+    fs.writeFileSync(path.join(dir, 'README.md'), ['# Dash', '', '### CAN keypad (0x17C, byte 1)', '', '| Bit | Function |', '|-----|----------|',
+        '| 4 | Next screen (rising edge) |', '', '## CAN Messages', '', '| ID | Signals used | Scaling |', '|----|----|----|',
+        '| 0x640 | Inlet_Manifold_Pressure (B2-3), Inlet_Air_Temperature (B4-5, signed) | x |',
+        '| 0x64C | Warning flags (B5 bits 0–7, B6 bit 7) | flags |', '| 0x661 | Cruise_Speed_Display (B1 bits 3-0 + B2) | x |',
+        '| 0x65A | Ignition_Cyl_9..12_Trim_Knock (B0-3), only for engines with more than 8 cylinders | x |', ''].join('\n'));
+    fs.writeFileSync(path.join(dir, 'CANBus_Driver.h'), '#define CANBUS_SPEED    1000000   // 1 Mbit/s\n');
+    var out = path.join(dir, 'dash-map.js');
+    cp.execFileSync(process.execPath, [ROOT + 'tools/sync-dash-map.js', dir, out]);
+    var map = require(out).DASH_MAP;
+    assert.strictEqual(map.bitRate, '1 Mbit/s');
+    var by = {};
+    map.signals.forEach(function (x) { by[x.name] = x; });
+    assert.deepStrictEqual(Object.keys(by), ['Keypad: next screen', 'Inlet Manifold Pressure', 'Inlet Air Temperature', 'Warning flags', 'Cruise Speed Display', 'Ignition Cyl 9..12 Trim Knock']);
+    assert.deepStrictEqual(by['Keypad: next screen'].bits, [{ byte: 1, bit: 4 }]);
+    assert.strictEqual(by['Inlet Air Temperature'].note, 'signed');
+    assert.strictEqual(bits(by['Warning flags'].bits), '5.7 5.6 5.5 5.4 5.3 5.2 5.1 5.0 6.7');
+    assert.strictEqual(bits(by['Cruise Speed Display'].bits), '1.3 1.2 1.1 1.0 2.7 2.6 2.5 2.4 2.3 2.2 2.1 2.0');
+    assert.strictEqual(by['Ignition Cyl 9..12 Trim Knock'].optional, 'only for engines with more than 8 cylinders');
+    fs.rmSync(dir, { recursive: true });
+});
+
+test('wheel against a log: presses counted per switch channel as episodes, missing channels listed', function () {
+    var r = C.ccAnalyze({ zestek: C.zcParse(zscp()), isolator: C.icParse(isolator()), m1: m1(), dash: null });
+    // 10 Hz: Driver Switch 5 (horn) pressed twice (0.3 s and 0.5 s); Driver Switch 6 logged but never on.
+    var horn = new Float64Array(100), cruise = new Float64Array(100);
+    for (var i = 20; i < 23; i++) horn[i] = 1;
+    for (i = 60; i < 65; i++) horn[i] = 1;
+    var log = { kind: 'csv', baseFreq: 10, duration: 10, channels: [
+        { name: 'Driver Switch 5 State', unit: '', freq: 10, n: 100, data: horn }, { name: 'Driver Switch 6', unit: '', freq: 10, n: 100, data: cruise }] };
+    var w = C.wlCheck(r, log), row = function (c) { return w.rows.filter(function (x) { return x.control === c; })[0]; };
+    assert.strictEqual(row('Button 1').status, 'seen');
+    assert.strictEqual(row('Button 1').channel, 'Driver Switch 5 State', 'a channel that starts with the switch name');
+    assert.deepStrictEqual([row('Button 1').presses, Math.round(row('Button 1').onSeconds * 10) / 10, row('Button 1').firstAt], [2, 0.8, 2]);
+    assert.strictEqual(row('Button 2').status, 'never');
+    assert.strictEqual(row('Left paddle').status, 'not logged');
+    assert.deepStrictEqual(plain(w.missing), ['Driver Switch 2']);
+    var sub = C.wlCandidates({ consumers: [{ reader: { dev: 'm1', ref: { readers: [{ group: 'Driver.Counter Switch 2.Input 2', usedBy: ['Driver.Launch Aim Switch'] }] } }, path: { ok: true } }] });
+    assert.deepStrictEqual(plain(sub), ['Driver Counter Switch 2', 'Driver Launch Aim Switch']);
+});
+
+test('DBC export: wheel outputs and LED inputs, M1 receive messages named from the wheel or the tune', function () {
+    var z = C.zcParse(zscp()), m = m1WithMessages();
+    m.messages[1].signals[0].resource = 'Firmware 10';
+    m.messages[0].signals[0].resource = 'Firmware 4';
+    var names = C.cnFirmwareNames({ zestek: { model: z }, isolator: { model: C.icParse(isolator()) }, dash: null }, m);
+    var dbc = C.dbExport({ zestek: z, m1: m, names: names });
+    assert.ok(/^BO_ 376 Zestek_Out_0x178: 2 Zestek$/m.test(dbc), dbc);
+    assert.ok(/^ SG_ Horn : 7\|1@1\+ \(1,0\) \[0\|1\] "" M1$/m.test(dbc), 'Horn = position 0 = B0 bit 7');
+    assert.ok(/^ SG_ Spare : 14\|1@1\+/m.test(dbc), 'position 9 = B1 bit 6');
+    assert.ok(/^BO_ 1616 Zestek_In_0x650: 8 M1$/m.test(dbc) && /^ SG_ CruiseEnable : 58\|1@1\+/m.test(dbc), 'LED input, B7 bit 2');
+    assert.ok(/^BO_ 690 M1_Rx_1_0x2B2: 8/m.test(dbc) && /^ SG_ FIRMWARE4_Brake_Pressure : 7\|8@0\+/m.test(dbc), dbc);
+    assert.ok(!/M1_Rx_3_0x178/.test(dbc), 'the wheel frame is described once, by the wheel');
+    assert.ok(/CM_ SG_ 376 Horn "Zestek output 1 Horn";/.test(dbc));
 });
 
 test('cross-check: a frame the M1 needs that the isolator drops', function () {

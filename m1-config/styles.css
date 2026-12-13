@@ -99,6 +99,8 @@ tr.grid-row > td { background: #0d0d0d; padding: 10px; }
 .fw-table td:first-child { white-space: nowrap; }
 .fw-detail { color: #888; font-size: 0.78rem; margin-top: 2px; }
 .fw-detail-inline { color: #888; font-size: 0.78rem; }
+.fw-wheel { color: #ccc; font-size: 0.78rem; margin-top: 3px; }
+.fw-wheel a { color: #8ab4f8; }
 .fw-sep { border: 0; border-top: 1px solid #2a2a2a; margin: 6px 0; }
 .fw-unused-row td { color: #666; }
 

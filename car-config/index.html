@@ -58,6 +58,7 @@
         <label>Dash <select data-side="dash"><option>A</option><option>B</option></select></label>
         <span class="hint" id="sides-hint"></span>
         <button class="btn btn-small btn-secondary" id="sides-reset" hidden>Use the routes</button>
+        <span class="cc-speeds" id="speeds" title="CAN bit rate of each bus (CANisolator) and of the devices on it"></span>
       </div>
       <p class="hint" id="storage-hint"></p>
       <div id="error" class="error-banner" role="alert" hidden></div>
@@ -85,16 +86,44 @@
       <div class="table-scroll"><table class="event-table data-table cc-table" id="wheel-table"></table></div>
     </section>
 
+    <section class="report-block" id="plan-section" hidden>
+      <h2>Add wheel buttons</h2>
+      <p class="section-desc">Where more wheel buttons can reach the M1: each needs a 1-bit signal in a CAN receive message, a FIRMWARE
+        channel and a Zestek output. The settings below are worked out from the files above; enter them in Zestek Workstation, the
+        CANisolator config tool and M1 Tune, then import the new files here to check them.</p>
+      <p><label>Buttons to add <input type="number" id="plan-count" min="1" max="16" value="1" style="width:60px"></label>
+        <span class="hint" id="plan-spare"></span></p>
+      <div id="plan"></div>
+    </section>
+
+    <section class="report-block" id="log-section" hidden>
+      <h2>Check the wheel against a log</h2>
+      <p class="section-desc">Did each button actually reach the M1? Choose a log (.ld or MoTeC CSV) recorded while pressing the buttons: for every
+        control, the channel of the M1 switch it drives is found and its presses counted. Channels that aren't logged are listed so you
+        can add them to the M1's logging setup.</p>
+      <p><label class="btn btn-small btn-secondary cc-file-btn">Choose log… <input type="file" id="wheel-log" accept=".ld,.csv"></label>
+        <span class="hint" id="wheel-log-hint"></span></p>
+      <div id="wheel-log-result"></div>
+    </section>
+
     <section class="report-block" id="frames-section" hidden>
       <h2>CAN frames</h2>
       <p class="section-desc">Every frame one of these devices sends or reads, who is on which side of the CANisolator, and what the
         isolator does with it (first matching route, else the default for that direction).</p>
+      <p><button class="btn btn-small btn-secondary" id="dbc-export" title="A DBC of the wheel's frames and the M1's receive messages, named from these files">Export DBC</button>
+        <span class="hint">For the CANisolator config tool's DBC tab (ID sniffer, monitor and graph show the wheel's signals by name) or any CAN tool.</span></p>
       <div class="table-scroll"><table class="event-table data-table cc-table" id="frames-table"></table></div>
     </section>
 
     <section class="report-block" id="files-section" hidden>
       <h2>Stored device configurations</h2>
       <div class="table-scroll"><table class="event-table data-table cc-table" id="files-table"></table></div>
+      <div id="compare-box" class="cc-detail" hidden>
+        <h3>What changed</h3>
+        <p><select id="compare-a"></select> → <select id="compare-b"></select>
+          <button class="btn btn-small btn-secondary" id="compare-close">Close</button></p>
+        <div id="compare-result"></div>
+      </div>
       <p class="hint"><a href="../backup/index.html">Backup &amp; restore</a> includes these files, the wheel picture and the label positions.</p>
     </section>
   </div>
@@ -113,6 +142,13 @@
   <script src="isolator-config.js"></script>
   <script src="dash-map.js"></script>
   <script src="car-check.js"></script>
+  <script src="car-plan.js"></script>
+  <script src="config-diff.js"></script>
+  <script src="../lib/ld-parser.js"></script>
+  <script src="../log-viewer/log-file.js"></script>
+  <script src="wheel-log.js"></script>
+  <script src="car-names.js"></script>
+  <script src="dbc-export.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

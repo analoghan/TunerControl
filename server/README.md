@@ -20,6 +20,7 @@ fuel pressure analysis runs) in a SQLite database, so every browser sees the sam
 | `HOST` | `127.0.0.1` | Listen address. Keep the default behind a reverse proxy; `0.0.0.0` accepts LAN connections directly |
 | `TUNERCONTROL_DB` | `<repo>/data/tunercontrol.db` | SQLite database file |
 | `TUNERCONTROL_TOKEN` | *(unset)* | When set, every API call needs it. The page asks for it once per browser |
+| `TUNERCONTROL_TLS_CERT`, `TUNERCONTROL_TLS_KEY` | *(unset)* | PEM certificate and key: the server speaks HTTPS itself (see [HTTPS on a LAN-only host](#https-on-a-lan-only-host)) |
 
 Set `TUNERCONTROL_TOKEN` to a long random value (`openssl rand -hex 24`) whenever anything other than
 the server itself can reach the port. Without it, anyone who can reach the server can read and change
@@ -127,6 +128,40 @@ tune.example.com {
 
 Either way, open `https://tune.example.com/m1-config/`; the note under the import button should say tunes
 are stored on the server. Keep `TUNERCONTROL_TOKEN` set even behind HTTPS.
+
+## HTTPS on a LAN-only host
+
+Browsers allow USB (Web Serial) and Bluetooth only on `https://` pages or `localhost`, so the **CANisolator Config Tool** can talk to
+the board from another computer only when TunerControl is served over HTTPS. A LAN name such as `tuner.home.local` can't get a
+public certificate; use your own small certificate authority (CA) instead, and make every computer that opens the site trust it.
+A self-signed certificate whose warning you click through is not enough: the page shows as "Not secure" and USB may stay blocked.
+
+**mkcert** (simplest; built-in HTTPS, no proxy):
+
+```bash
+# On your Mac (brew install mkcert): create a CA, trust it here, and make a certificate for the server's name(s)
+mkcert -install
+mkcert tuner.home.local 192.168.1.20          # → tuner.home.local+1.pem and tuner.home.local+1-key.pem
+
+# Copy both files to the server, then point TunerControl at them (systemd: in the EnvironmentFile; Docker: mount and -e)
+TUNERCONTROL_TLS_CERT=/etc/tunercontrol/cert.pem
+TUNERCONTROL_TLS_KEY=/etc/tunercontrol/key.pem
+```
+
+Restart the server; it logs `listening on https://…`. Open `https://tuner.home.local:8080/`. Every *other* computer that opens
+the site must trust the same CA: copy `rootCA.pem` from `mkcert -CAROOT` and add it as a trusted root (macOS: Keychain Access → System →
+import, then "Always Trust"; Windows: `certutil -addstore Root rootCA.pem`). Keep `rootCA-key.pem` private; it never leaves your Mac.
+The certificate lasts about two years; run `mkcert` again and replace the files before then.
+
+**Caddy** (if a proxy already runs there): `tls internal` makes Caddy its own CA. Trust Caddy's root
+(`/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`) on each computer as above.
+
+```
+tuner.home.local {
+    tls internal
+    reverse_proxy 127.0.0.1:8080
+}
+```
 
 ## Moving everything from browser storage
 

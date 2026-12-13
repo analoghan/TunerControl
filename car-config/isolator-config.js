@@ -13,7 +13,21 @@
  *
  *   icParse(file)                  → model { firmware, saved, defaults, routes, transforms, gens, warnings }
  *   icDecide(model, id, ext, from) → { pass, route (row or null), transform } for a frame received on bus 'A' or 'B'
+ *   icMissingEffect(op)            → what a step does when its source frame is missing (text)
  */
+
+var IC_SRC_THIS = 2;
+var IC_KEEP_IF_MISSING = 0x01, IC_ZERO_IF_MISSING = 0x02, IC_CATCH_TAPS = 0x04;
+
+/**
+ * What the isolator does when a step's cached source frame is missing or older than staleMs (GenEngine.h):
+ * the whole frame is dropped, unless "keep if missing" (the step is skipped) or, for a copy, "zero if missing" (0 is written).
+ */
+function icMissingEffect(op) {
+    if (op.flags & IC_KEEP_IF_MISSING) return 'skips the step (the field keeps the frame’s own value)';
+    if (op.kind === 4 && (op.flags & IC_ZERO_IF_MISSING)) return 'writes 0 (“released”)';
+    return 'drops the whole frame';
+}
 
 var IC_KINDS = { 1: 'Set ID', 2: 'Set length', 3: 'Set field', 4: 'Copy', 5: 'Condition', 6: 'Counter', 7: 'Checksum' };
 
@@ -27,9 +41,11 @@ function icParse(file) {
             index: i, xf: i + 2, name: x.name || 'Transform ' + (i + 1),
             ops: (x.ops || []).map(function (o) {
                 var op = { kind: o.kind, kindName: IC_KINDS[o.kind] || 'Step ' + o.kind, value: o.value, staleMs: o.staleMs, flags: o.flags };
-                if (o.kind === 4) {
-                    op.src = { bus: o.srcBus ? 'B' : 'A', id: o.srcId, ext: !!o.srcExt, bits: icBits(o.srcStart, o.srcLen, o.srcOrder),
-                               fromThisFrame: !o.srcId && !o.srcExt };
+                if (o.kind === 4 || o.kind === 5) {
+                    // srcBus 0 / 1 = the latest frame srcId received on bus A / B (cached); 2 = this frame as received.
+                    var self = o.srcBus === IC_SRC_THIS;
+                    op.src = { bus: self ? null : o.srcBus ? 'B' : 'A', id: self ? null : o.srcId, ext: !self && !!o.srcExt,
+                               bits: icBits(o.srcStart, o.srcLen, o.srcOrder), fromThisFrame: self };
                 }
                 if (o.kind === 3 || o.kind === 4 || o.kind === 6 || o.kind === 7) op.dst = { bits: icBits(o.dstStart, o.dstLen, o.dstOrder) };
                 if (o.kind === 5) op.cond = { bits: icBits(o.srcStart, o.srcLen, o.srcOrder) };
@@ -79,5 +95,5 @@ function icDecide(model, id, ext, from) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { icParse: icParse, icDecide: icDecide };
+    module.exports = { icParse: icParse, icDecide: icDecide, icMissingEffect: icMissingEffect };
 }

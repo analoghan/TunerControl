@@ -13,6 +13,7 @@
 .cc-file { display: block; font-size: 0.8rem; color: #999; margin-top: 6px; }
 .cc-file input { font-size: 0.75rem; max-width: 100%; }
 .cc-check { font-size: 0.85rem; }
+.cc-speeds { color: #999; } .cc-speeds .bad { color: #f44336; font-weight: 600; }
 .cc-sides { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; font-size: 0.85rem; }
 
 .cc-wheel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
@@ -64,9 +65,20 @@
 .cc-table .bad { color: #f44336; } .cc-table .warn { color: #ff9800; }
 .cc-path { color: #999; font-size: 0.75rem; }
 .link-btn { background: none; border: 0; padding: 0; color: #8ab4f8; cursor: pointer; font: inherit; text-decoration: underline dotted; }
-a.cc-follow { color: #8ab4f8; }
+a.cc-follow, .hint a { color: #8ab4f8; }
 
 @media (max-width: 900px) {
   .cc-wheel { grid-template-columns: 1fr; }
   .cc-lines { display: none; }
 }
+
+.cc-plan { border: 1px solid #2c2c2c; border-radius: 6px; padding: 10px 14px; margin: 10px 0; background: #141414; }
+.cc-plan h3 { margin: 0 0 4px; font-size: 0.95rem; }
+.cc-plan p.warn { color: #ff9800; }
+.cc-steps { font-size: 0.85rem; color: #ccc; padding-left: 20px; }
+.cc-steps li { margin-bottom: 4px; }
+.cc-cautions { font-size: 0.8rem; color: #ffb74d; padding-left: 20px; }
+.cc-plan .muted { color: #999; }
+.cc-diff-added td:first-child { border-left: 3px solid #4caf50; }
+.cc-diff-removed td:first-child { border-left: 3px solid #f44336; }
+.cc-diff-changed td:first-child { border-left: 3px solid #ff9800; }

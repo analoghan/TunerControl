@@ -253,6 +253,26 @@ test('HTTP API: device configs', function () {
     });
 });
 
+test('HTTPS: serves the app and the API over TLS when given a certificate (skipped without openssl)', function () {
+    var cp = require('child_process'), os = require('os'), path = require('path');
+    var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-tls-'));
+    try {
+        cp.execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+            '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
+    } catch (e) { console.log('   (openssl not available: HTTPS test skipped)'); return; }
+    var server = createServer(new TuneStore(':memory:'), { cert: fs.readFileSync(path.join(dir, 'cert.pem')), key: fs.readFileSync(path.join(dir, 'key.pem')) });
+    return new Promise(function (resolve) { server.listen(0, '127.0.0.1', resolve); }).then(function () {
+        return new Promise(function (resolve, reject) {
+            require('https').get({ host: '127.0.0.1', port: server.address().port, path: '/api/health', ca: fs.readFileSync(path.join(dir, 'cert.pem')),
+                                   servername: 'localhost', checkServerIdentity: function () { return undefined; } }, function (res) {
+                var body = '';
+                res.on('data', function (c) { body += c; });
+                res.on('end', function () { try { assert.strictEqual(res.statusCode, 200); assert.strictEqual(JSON.parse(body).ok, true); resolve(); } catch (e) { reject(e); } });
+            }).on('error', reject);
+        });
+    }).finally(function () { server.close(); fs.rmSync(dir, { recursive: true }); });
+});
+
 test('stores tuning history runs, oldest log first, and backs them up', function () {
     var store = new TuneStore(':memory:');
     var b = store.saveRun({ tool: 've', logName: 'b.ld', logTime: '2026-06-11T17:32:21Z', tuneName: 'V55', summary: { cells: 3 },

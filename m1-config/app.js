@@ -745,15 +745,34 @@ function fwCanHtml(can) {
 
 function renderFirmwareIo() { $('tbl-fwio').innerHTML = firmwareIoHtml($('fw-show-unused').checked, state.search); }
 
+/** Wheel controls each FIRMWARE channel reads (car-config/car-names.js), for the current tune; {} until loaded or without a wheel. */
+function carFirmwareNames() {
+    if (!state.car || !state.current) return {};
+    var ix = links();
+    if (state.carNamesFor !== ix) {
+        try { state.carNames = cnFirmwareNames(state.car, ccM1(state.current.items, ix, null)); } catch (e) { state.carNames = {}; }
+        state.carNamesFor = ix;
+    }
+    return state.carNames;
+}
+
+function wheelNamesHtml(list) {
+    if (!list || !list.length) return '';
+    return list.map(function (w) {
+        var ctl = (w.caption ? w.caption + ' (' + w.control + ')' : w.control) + (w.slot ? ' ' + w.slot.toLowerCase() : '');
+        return '<div class="fw-wheel" title="' + esc(w.how) + '">Wheel: <a href="../car-config/index.html">' + esc(ctl) + '</a> — ' + esc(w.output) + '</div>';
+    }).join('');
+}
+
 function firmwareIoHtml(showUnused, search) {
-    var ix = links(), rows = m1lFirmwareTable(ix);
+    var ix = links(), rows = m1lFirmwareTable(ix), wheel = carFirmwareNames();
     var used = rows.filter(function (r) { return r.sources.length || r.targets.length; });
     var html = '<div class="result-count">' + used.length + ' of ' + rows.length + ' FIRMWARE channels in use · ' +
         used.filter(function (r) { return r.sources.length; }).length + ' written · ' +
         used.filter(function (r) { return r.targets.length; }).length + ' read</div>';
     var body = rows.filter(function (r) { return showUnused || r.sources.length || r.targets.length; }).map(function (r) {
         var from = r.sources.map(function (s) {
-            return s.can ? fwCanHtml(s.can) : followLink('g:' + m1lOwnerGroup(s.ref.from), esc(m1lOwnerGroup(s.ref.from))) +
+            return s.can ? fwCanHtml(s.can) + wheelNamesHtml(wheel[r.title]) : followLink('g:' + m1lOwnerGroup(s.ref.from), esc(m1lOwnerGroup(s.ref.from))) +
                 '<div class="fw-detail">' + esc(s.ref.from.split('.').pop()) + '</div>';
         }).join('<hr class="fw-sep">');
         var to = r.targets.map(function (t) {
@@ -767,7 +786,7 @@ function firmwareIoHtml(showUnused, search) {
                 then.push(followLink('g:' + owner, esc(owner)) + ' <span class="fw-detail-inline">' + esc(refHow(u)) + '</span>');
             });
         });
-        return { text: (r.title + ' ' + labelOf(r.key) + ' ' + r.targets.map(function (t) { var l = labelFor('g:' + m1lOwnerGroup(t.ref.from)); return l ? l.text : ''; }).join(' ') +
+        return { text: (r.title + ' ' + labelOf(r.key) + ' ' + (wheel[r.title] || []).map(function (w) { return w.control + ' ' + w.caption + ' ' + w.output; }).join(' ') + ' ' + r.targets.map(function (t) { var l = labelFor('g:' + m1lOwnerGroup(t.ref.from)); return l ? l.text : ''; }).join(' ') +
                     ' ' + [r.sources, r.targets].map(function (l) { return l.map(function (x) { return x.ref.from; }).join(' '); }).join(' ') +
                     ' ' + then.join(' ')).toLowerCase(),
                  html: '<tr' + (r.sources.length || r.targets.length ? '' : ' class="fw-unused-row"') + '><td class="param-name">' +
@@ -1125,6 +1144,17 @@ function chooseBackend() {
 // Deep link from other pages (Car Config): ?tune=<package id>&follow=<entity key, e.g. r:firmware10 or g:Driver.Switch 6>
 var startParams = new URLSearchParams(window.location.search);
 
+// Wheel names for the Firmware I/O tab, from the Car Config page's stored wheel and CANisolator files. Started after the page's own
+// storage calls, so a server that needs a token asks for it once.
+function loadCarNames() {
+    if (typeof cnLoad !== 'function') return;
+    cnLoad().then(function (car) {
+        state.car = car && car.zestek ? car : null;
+        state.carNamesFor = null;
+        if (state.car && state.tab === 'fwio' && state.current) renderFirmwareIo();
+    });
+}
+
 chooseBackend().then(function () {
     return storeResourceNames().then(function (names) { state.resourceNames = names; });
 }).then(refreshHistory).then(reparseStale).then(function () {
@@ -1134,4 +1164,4 @@ chooseBackend().then(function () {
 }).then(function () {
     var key = startParams.get('follow');
     if (key && state.current) openFollow(key, 'new');
-}).catch(function (err) { showError(err.message || String(err)); });
+}).catch(function (err) { showError(err.message || String(err)); }).then(loadCarNames);

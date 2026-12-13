@@ -36,7 +36,9 @@
       <li><b>CANisolator</b>: a settings file from the config tool (More… → Export settings), or straight from the
         <a href="../canisolator/index.html">CANisolator config tool</a> in TunerControl with More… → <b>Save to TunerControl</b>.</li>
       <li><b>Dash LCD</b>: the Ultimate Gauge Board's CAN map is compiled into its firmware, so TunerControl keeps a copy
-        (<code>car-config/dash-map.js</code>). Update it when the dash's README changes.</li>
+        (<code>car-config/dash-map.js</code>) generated from the dash project's README tables and CAN speed:
+        <code>node tools/sync-dash-map.js</code> after changing them. Signals the README marks "only for …" (the knock trims of
+        cylinders 9–12) are optional: when they can't reach the dash it's a note, not a problem.</li>
     </ul>
     <p>Imported files are stored once each (the same file imported twice is kept once), with the TunerControl server or in this
       browser, and are included in Backup &amp; restore.</p>
@@ -73,7 +75,13 @@
     <h2>Checks</h2>
     <ul>
       <li><b>Transform copies bytes a frame doesn't have</b>: a CANisolator copy step reads past the end of the source frame (for example
-        bytes 7–8 of a 2-byte wheel frame), so it always writes 0.</li>
+        bytes 7–8 of a 2-byte wheel frame), so its source is always "missing".</li>
+      <li><b>Copy step reads from the wrong bus</b>: the isolator keeps a copy source only from frames it receives on the bus the step
+        names; the wheel's frames arrive on the wheel's bus.</li>
+      <li>What a step with a missing source does depends on its options: "zero if missing" writes 0 ("released"), "keep if missing"
+        skips the step, and with neither the isolator drops the whole frame.</li>
+      <li><b>CAN speeds differ</b>: the isolator's speed for each bus against the M1's CAN Bus 2 (CAN.Bus 2.Mode), the wheel's bit rate and
+        the dash's. The speeds also show next to the bus sides.</li>
       <li><b>Nothing reads the bits a transform writes</b>: merged bytes no device reads.</li>
       <li><b>Unrouted frames pass to the M1</b>: the isolator's default for frames coming towards the M1 is pass, so every chassis frame
         without a route reaches the M1's CAN bus.</li>
@@ -85,11 +93,39 @@
       modules) shows the isolator route's note as its sender. Confirm a finding with the CANisolator's ID sniffer or frame monitor before
       changing anything in the car.</div>
 
+    <h2>Add wheel buttons</h2>
+    <p>Each new button needs a 1-bit signal in one of the M1's CAN receive messages, a free FIRMWARE channel (a switch reads one) and a
+      Zestek output. Enter how many you want: the page lists the spare capacity and every way in, best first, with the exact settings
+      for Zestek Workstation, the CANisolator and M1 Tune.</p>
+    <ul>
+      <li><b>Directly</b>: a free signal in a message that already reads one of the wheel's frames.</li>
+      <li><b>Through the CANisolator</b>: a free signal in a message for another frame that crosses the isolator (the ABS's 0x2B2): the
+        isolator copies a whole spare byte of the wheel's frame into a byte of that frame nothing reads. Check in the ID sniffer that the
+        sender doesn't use that byte; those buttons only arrive while the sender is sending.</li>
+    </ul>
+
+    <h2>Check the wheel against a log</h2>
+    <p>Choose a log recorded while pressing the buttons. For each control the page looks for the logged channel of the M1 switch it
+      drives (Driver Switch 5, Driver Cruise On Switch, Driver Rotary Switch 3…) and counts how often it switched on. Channels that aren't
+      logged are listed: add them to the M1's logging setup. A rotary or counter switch can serve several buttons, so a press shows on
+      each of them.</p>
+
+    <h2>Compare versions</h2>
+    <p>Stored files → <b>Compare…</b> shows what changed between two versions of the wheel or isolator settings: routes are matched by
+      ID and direction, so inserting a route doesn't make the rest look changed.</p>
+
+    <h2>Export DBC</h2>
+    <p>Writes a DBC of the wheel's frames (each output and LED input by its Zestek name) and the M1's receive messages (named after the wheel
+      button or what the tune uses them for). Load it on the CANisolator config tool's DBC tab to see the wheel's signals by name in the
+      ID sniffer, frame monitor and graph. Zestek integer inputs are raw; their Zestek scaling is in the signal comment.</p>
+
     <h2>CANisolator config tool</h2>
     <p><a href="../canisolator/index.html">canisolator/</a> is a copy of <code>CANIsolator/ConfigTool/index.html</code>, refreshed with
       <code>node tools/sync-canisolator.js</code>. It needs Chrome or Edge, and the browser allows USB (Web Serial) only on
       <code>localhost</code> or https: on another computer of the LAN you can review and store settings, but connect to the board from the
-      computer it is plugged into.</p>
+      computer it is plugged into, or serve TunerControl over https (<code>server/README.md</code> → HTTPS on a LAN-only host).</p>
+    <p>The M1 Config Viewer's <b>Firmware I/O</b> tab names the wheel control behind each FIRMWARE channel, using the wheel and isolator
+      files chosen here.</p>
   </div>
 </body>
 </html>

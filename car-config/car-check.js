@@ -2,9 +2,10 @@
  * car-config/car-check.js — Joins the configurations of the devices in the car (Zestek wheel, CANisolator, M1 tune, dash LCD) into
  * one signal map and checks them against each other. Needs can-bits.js; the M1 part needs m1-config/links.js.
  *
- *   ccM1(items, index, names)  → M1 model { bus, transmitStandard, signals: [{ firmware, title, signal, bus, id, ext, bits, readers }] }
+ *   ccM1(items, index, names)  → M1 model { transmitStandard, busRates, signals: [{ firmware, title, signal, bus, id, ext, bits, readers }],
+ *                                messages: [{ n, bus, id, ext, format, signals: [{ n, start, length, resource, used }] }], freeFirmware: [n] }
  *                                from a parsed tune's items and its m1lBuildIndex index (names: resource name lookup, optional)
- *   ccAnalyze({ zestek, isolator, m1, dash, sides }) → { sides, sidesInferred, wheel: [rows], frames: [rows], findings: [...] }
+ *   ccAnalyze({ zestek, isolator, m1, dash, sides }) → { sides, sidesInferred, wheel: [rows], frames: [rows], findings: [...], speeds }
  *     zestek = zcParse(), isolator = icParse(), dash = DASH_MAP; any may be null. sides = { m1, zestek, dash } bus 'A' or 'B' of the
  *     isolator (optional; inferred from the routes when missing).
  *   Findings: { level: 'bad' | 'warn' | 'info' | 'ok', title, text, ids: [CAN ids] }
@@ -20,6 +21,17 @@ var CC_M1_STANDARD = [0x640, 0x641, 0x642, 0x643, 0x644, 0x645, 0x646, 0x647, 0x
 var CC_M1_PACKAGE = { 0x661: 'M1 Cruise 0x661 (package data)', 0x6A8: 'package data (not in the tune’s CAN settings)' };
 
 function ccHex(id, ext) { return cbId(id, ext); }
+
+/** A CAN bit rate in kbit/s from 500000, "500kbps", "1Mbps", "500 kbit/s", "1 Mbit/s"; null when unknown. */
+function ccKbit(v) {
+    if (v === null || v === undefined || v === '') return null;
+    if (typeof v === 'number') return v >= 1000 ? v / 1000 : v;
+    var m = /([\d.]+)\s*([km])?\s*(bit|bps|b)/i.exec(String(v));
+    if (!m) return null;
+    var n = parseFloat(m[1]);
+    return /m/i.test(m[2] || '') ? n * 1000 : /k/i.test(m[2] || '') ? n : n / 1000;
+}
+function ccRateText(k) { return k === null ? 'unknown' : k >= 1000 ? (k / 1000) + ' Mbit/s' : k + ' kbit/s'; }
 function ccFrameKey(id, ext) { return (ext ? 'x' : 's') + id; }
 function ccOverlap(a, b) {
     var k = {};
@@ -58,7 +70,21 @@ function ccM1(items, index, names) {
                            name: names ? names(row.key) : null });
         });
     });
-    return { transmitStandard: val('CAN.Transmit.Standard.CAN Bus'), signals: signals };
+    // Every custom receive message with all its signal slots (used = length > 0), and the FIRMWARE channels nothing uses.
+    var messages = [];
+    for (var mi = 1; val('CAN.Receive.Custom.Message ' + mi + '.CAN Bus') !== null; mi++) {
+        var mp = 'CAN.Receive.Custom.Message ' + mi + '.', slots = [];
+        for (var si = 1; val(mp + 'Signal ' + si + '.Length') !== null; si++) {
+            var len = Number(val(mp + 'Signal ' + si + '.Length')) || 0;
+            slots.push({ n: si, start: Number(val(mp + 'Signal ' + si + '.Start Bit')) || 0, length: len, resource: val(mp + 'Signal ' + si + '.Resource'), used: len > 0 });
+        }
+        messages.push({ n: mi, bus: val(mp + 'CAN Bus'), id: Number(val(mp + 'CAN ID')) || 0, ext: val(mp + 'Frame') === 'Extended',
+                        format: val(mp + 'Format'), signals: slots });
+    }
+    var freeFirmware = m1lFirmwareTable(index).filter(function (r) { return !r.sources.length && !r.targets.length; }).map(function (r) { return r.n; });
+    var busRates = {};
+    [1, 2, 3].forEach(function (n) { var v = val('CAN.Bus ' + n + '.Mode.Value'); if (v !== null) busRates['CAN Bus ' + n] = v; });
+    return { transmitStandard: val('CAN.Transmit.Standard.CAN Bus'), busRates: busRates, signals: signals, messages: messages, freeFirmware: freeFirmware };
 }
 
 /** Which side of the isolator each device is on, from the routes of the frames it sends or reads. */
@@ -175,6 +201,11 @@ function ccAnalyze(opts) {
             out.push({ reader: rd, path: path(id, ext, side, rd.side), bits: hit });
         });
         copiesOf(id, ext, bits).forEach(function (cp) {
+            if (cp.srcBus !== side) {
+                out.push({ reader: null, viaCopy: cp, path: { ok: false, how: 'transform “' + cp.route.transform.name + '” step ' + (cp.route.transform.ops.indexOf(cp.op) + 1) +
+                    ' reads ' + ccHex(id, ext) + ' from bus ' + cp.srcBus + ', but it is sent on bus ' + side } });
+                return;
+            }
             var reached = 0;
             readers.forEach(function (rd) {
                 if (rd.id !== cp.dstFirst || rd.ext !== cp.dstExt || rd.side !== cp.toSide) return;
@@ -294,12 +325,21 @@ function ccAnalyze(opts) {
                 var name = 'Transform “' + r.transform.name + '” step ' + (k + 1);
                 var srcLen = null, snd = sendersOf(op.src.id, op.src.ext);
                 snd.forEach(function (x) { var f = frames[ccFrameKey(op.src.id, op.src.ext)]; if (f && f.length) srcLen = f.length; });
+                var effect = icMissingEffect(op), sender = snd.map(function (x) { return x.what.replace(/ \(\d+ bytes?\)$/, ''); }).join(', ');
+                var onBus = snd.filter(function (x) { return x.side === op.src.bus; });
+                if (snd.length && !onBus.length) {
+                    // The isolator caches a copy source only from frames received on the bus the step names.
+                    add('bad', name + ' reads ' + ccHex(op.src.id, op.src.ext) + ' from the wrong bus',
+                        'It takes ' + ccHex(op.src.id, op.src.ext) + ' from bus ' + op.src.bus + ', but ' + sender + ' sends it on bus ' + snd[0].side +
+                        '. The isolator never receives it on bus ' + op.src.bus + ', so the step always ' + effect + '. Set the step’s source to “a Bus ' +
+                        snd[0].side + ' frame”.', [op.src.id, r.first]);
+                }
                 var beyond = srcLen === null ? [] : op.src.bits.filter(function (b) { return b.byte >= srcLen; });
                 if (beyond.length) {
                     add('bad', name + ' copies bytes ' + ccHex(op.src.id, op.src.ext) + ' does not have',
                         'It copies ' + ccHex(op.src.id, op.src.ext) + ' ' + cbRange(op.src.bits) + ' into ' + ccHex(r.first, r.ext) + ' ' + cbRange(op.dst.bits) +
-                        ', but the frame ' + snd.map(function (x) { return x.what.replace(/ \(\d+ bytes?\)$/, ''); }).join(', ') + ' sends is only ' + srcLen + ' byte' + (srcLen === 1 ? '' : 's') +
-                        ' long, so the step always writes 0 (“released”).', [op.src.id, r.first]);
+                        ', but the frame ' + sender + ' sends is only ' + srcLen + ' byte' + (srcLen === 1 ? '' : 's') +
+                        ' long, so the step always ' + effect + '.', [op.src.id, r.first]);
                 }
                 var toSide = r.dir === 1 ? 'B' : r.dir === 2 ? 'A' : null;
                 var read = readers.filter(function (rd) { return rd.id === r.first && rd.ext === r.ext && rd.side === toSide && ccOverlap(rd.bits, op.dst.bits).length; });
@@ -334,7 +374,11 @@ function ccAnalyze(opts) {
             var snd = sendersOf(s.id, false);
             if (!snd.length) { add('warn', 'The dash reads ' + ccHex(s.id) + ', which no known device sends', dash.signals.filter(function (x) { return x.id === s.id; }).map(function (x) { return x.name; }).join(', ') + '.', [s.id]); return; }
             var p = path(s.id, false, snd[0].side, sides.dash);
-            if (!p.ok) add('bad', 'Dash: ' + ccHex(s.id) + ' does not reach it', snd[0].what + ' on bus ' + snd[0].side + '; ' + p.how + '.', [s.id]);
+            var all = dash.signals.filter(function (x) { return x.id === s.id; }), optional = all.every(function (x) { return x.optional; });
+            if (!p.ok) {
+                if (optional) add('info', 'Dash: ' + ccHex(s.id) + ' does not reach it (it needs it ' + all[0].optional + ')', snd[0].what + ' on bus ' + snd[0].side + '; ' + p.how + '.', [s.id]);
+                else add('bad', 'Dash: ' + ccHex(s.id) + ' does not reach it', snd[0].what + ' on bus ' + snd[0].side + '; ' + p.how + '.', [s.id]);
+            }
         });
         if (z) {
             dash.signals.filter(function (s) { return s.id === 0x17C; }).forEach(function (s) {
@@ -343,6 +387,25 @@ function ccAnalyze(opts) {
             });
         }
     }
+
+    // ---- Bus speeds: every device on a bus must use its bit rate ----------------------------------------------------------
+    var speeds = [];
+    if (iso) ['A', 'B'].forEach(function (b, i) { speeds.push({ dev: 'isolator', side: b, kbit: ccKbit(iso.bitRates[i]), what: 'CANisolator bus ' + b }); });
+    if (m1 && m1.busRates) speeds.push({ dev: 'm1', side: iso ? sides.m1 : 'A', kbit: ccKbit(m1.busRates['CAN Bus 2']), what: 'M1 CAN Bus 2' });
+    if (z) speeds.push({ dev: 'zestek', side: iso ? sides.zestek : 'A', kbit: ccKbit(z.bitRate), what: 'Zestek wheel' });
+    if (dash) speeds.push({ dev: 'dash', side: iso ? sides.dash : 'A', kbit: ccKbit(dash.bitRate), what: 'Dash LCD' });
+    ['A', 'B'].forEach(function (b) {
+        var on = speeds.filter(function (x) { return x.side === b && x.kbit !== null; });
+        var ref = on.filter(function (x) { return x.dev === 'isolator'; })[0] || on[0];
+        if (!ref) return;
+        var off = on.filter(function (x) { return x.kbit !== ref.kbit; });
+        if (off.length) {
+            add('bad', 'CAN speeds differ on ' + (iso ? 'bus ' + b : 'the bus'),
+                on.map(function (x) { return x.what + ' ' + ccRateText(x.kbit); }).join(', ') + '. A device at the wrong speed cannot read the bus, ' +
+                'and its error frames can upset everything else on it. Set them all to ' + ccRateText(ref.kbit) +
+                (ref.dev === 'isolator' ? ' (the isolator’s setting for that bus)' : '') + '.', []);
+        }
+    });
 
     // ---- Frame table --------------------------------------------------------------------------------------------------------
     var frameRows = Object.keys(frames).map(function (k) { return frames[k]; }).filter(function (f) { return f.senders.length && f.receivers.length || f.senders.some(function (x) { return x.dev !== 'm1'; }) || f.receivers.length; })
@@ -369,7 +432,7 @@ function ccAnalyze(opts) {
 
     var order = { bad: 0, warn: 1, info: 2, ok: 3 };
     findings.sort(function (a, b) { return order[a.level] - order[b.level]; });
-    return { sides: sides, sidesInferred: inferred, wheel: wheel, frames: frameRows, findings: findings };
+    return { sides: sides, sidesInferred: inferred, wheel: wheel, frames: frameRows, findings: findings, speeds: speeds };
 }
 
 function ccControlName(z, key) {
@@ -383,5 +446,5 @@ function ccControlName(z, key) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { ccAnalyze: ccAnalyze, ccM1: ccM1, ccInferSides: ccInferSides, ccControlName: ccControlName };
+    module.exports = { ccAnalyze: ccAnalyze, ccM1: ccM1, ccInferSides: ccInferSides, ccControlName: ccControlName, ccKbit: ccKbit };
 }

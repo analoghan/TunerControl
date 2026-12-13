@@ -118,8 +118,100 @@ function analyze() {
     renderSides();
     renderFindings();
     renderWheel();
+    renderPlan();
+    renderWheelLog();
     renderFrames();
 }
+
+// =========================================================================
+// Check the wheel against a log (wheel-log.js)
+// =========================================================================
+
+function renderWheelLog() {
+    var ok = state.zestek && state.tune;
+    $('log-section').hidden = !ok;
+    if (!ok || !state.wheelLog) { $('wheel-log-result').innerHTML = ''; return; }
+    var r = wlCheck(state.result, state.wheelLog.log), seen = r.rows.filter(function (x) { return x.status === 'seen'; }).length;
+    $('wheel-log-hint').textContent = state.wheelLog.name + ' · ' + Math.round(state.wheelLog.log.duration) + ' s · ' + seen + ' of ' + r.rows.length + ' controls seen';
+    var LABEL = { seen: ['ok', 'Seen'], never: ['warn', 'Never on'], 'not logged': ['', 'Not logged'] };
+    $('wheel-log-result').innerHTML = '<div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Control</th><th>Wheel sends</th>' +
+        '<th>Logged channel</th><th>Result</th></tr></thead><tbody>' + r.rows.map(function (x) {
+            var l = LABEL[x.status];
+            return '<tr><td>' + esc((captions()[controlIdByLabel(x.control)] || x.control) + (x.slot ? ' ' + x.slot.toLowerCase() : '')) + '</td><td>' + esc(x.output) + '</td><td>' +
+                (x.channel ? esc(x.channel) : '<span class="muted">' + esc(x.candidates.join(' or ')) + '</span>') + '</td><td><span class="cc-dot ' + l[0] + '"></span>' + l[1] +
+                (x.status === 'seen' ? ': ' + x.presses + ' time' + (x.presses === 1 ? '' : 's') + ', first at ' + x.firstAt.toFixed(1) + ' s, on ' + x.onSeconds.toFixed(1) + ' s in all' : '') +
+                (x.status === 'never' ? ' (stayed at ' + x.rest + ')' : '') + '</td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        (r.missing.length ? '<p class="hint">Add to the M1 logging setup to check the rest: ' + esc(r.missing.join(', ')) +
+            '. One switch can serve several buttons (a rotary or counter switch), so a press shows on each of them.</p>' : '');
+}
+
+function controlIdByLabel(label) {
+    var z = state.zestek && state.zestek.model;
+    var c = z && z.controls.filter(function (x) { return x.label === label; })[0];
+    return c ? c.id : '';
+}
+
+$('wheel-log').addEventListener('change', function () {
+    var file = this.files[0];
+    if (!file) return;
+    $('wheel-log-hint').textContent = 'Reading ' + file.name + '…';
+    (/\.csv$/i.test(file.name) ? file.text() : file.arrayBuffer()).then(function (data) {
+        state.wheelLog = { name: file.name, log: lvOpenLog(data, file.name) };
+        renderWheelLog();
+    }).catch(function (err) { $('wheel-log-hint').textContent = 'Could not read ' + file.name + ': ' + err.message; });
+});
+
+// =========================================================================
+// Add wheel buttons (car-plan.js)
+// =========================================================================
+
+function renderPlan() {
+    var z = state.zestek && state.zestek.model, m1 = state.tune && state.tune.m1;
+    $('plan-section').hidden = !z || !m1;
+    if (!z || !m1) return;
+    var want = Math.max(1, Math.min(16, +$('plan-count').value || 1));
+    var plan = cpPlan({ zestek: z, isolator: state.isolator && state.isolator.model, m1: m1, sides: state.result.sides }, want);
+    var sp = plan.spare;
+    $('plan-spare').textContent = 'Spare: ' + sp.messages.map(function (m) { return 'Message ' + m.n + ' (' + cbId(m.id, m.ext) + ') ' + m.free.length + ' signal' + (m.free.length === 1 ? '' : 's'); }).join(', ') +
+        ' · FIRMWARE ' + (sp.firmware.length ? sp.firmware.join(', ') : 'none') + ' · ' + sp.outputs + ' Zestek outputs';
+    var usable = plan.options.filter(function (o) { return o.capacity; }), full = plan.options.filter(function (o) { return !o.capacity; });
+    var html = usable.length ? '' : '<p class="muted">No way in with the current settings: every receive message that can carry wheel bits is full.</p>';
+    html += usable.map(function (o, i) {
+        var short = o.capacity < want;
+        return '<div class="cc-plan"><h3>' + (i === 0 ? 'Best: ' : 'Or: ') + esc(o.title) + '</h3>' +
+            '<p class="' + (short ? 'warn' : 'muted') + '">Room for ' + o.capacity + ' button' + (o.capacity === 1 ? '' : 's') + (short ? ' — fewer than the ' + want + ' you asked for' : '') + '.</p>' +
+            '<div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Zestek output</th><th>Position</th><th>Wheel sends</th>' +
+            (o.kind === 'copy' ? '<th>Isolator writes</th>' : '') + '<th>M1 signal</th><th>Start bit</th><th>Resource</th></tr></thead><tbody>' +
+            o.rows.map(function (r) {
+                return '<tr><td>Output ' + r.output + '</td><td class="mono">' + r.position + '</td><td class="mono">' + esc(r.wheel) + '</td>' +
+                    (o.kind === 'copy' ? '<td class="mono">' + esc(r.frame) + '</td>' : '') + '<td>' + esc(r.signal) + '</td><td class="mono">' + r.start +
+                    '</td><td>Firmware ' + r.firmware + '</td></tr>';
+            }).join('') + '</tbody></table></div>' +
+            '<ol class="cc-steps">' + o.zestek.map(function (t) { return '<li><b>Zestek Workstation:</b> ' + esc(t) + '</li>'; }).join('') +
+            o.isolator.map(function (t) { return '<li><b>CANisolator:</b> ' + esc(t) + '</li>'; }).join('') +
+            o.m1.map(function (t) { return '<li><b>M1 Tune:</b> ' + esc(t) + ' Then use each Firmware channel as the switch’s input resource.</li>'; }).join('') + '</ol>' +
+            (o.cautions.length ? '<ul class="cc-cautions">' + o.cautions.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+    }).join('');
+    if (full.length) html += '<p class="hint">No room: ' + full.map(function (o) { return esc(o.title.replace(/:.*| reads.*/, '')) + ' (' + esc(o.full) + ')'; }).join('; ') + '.</p>';
+    $('plan').innerHTML = html;
+}
+
+$('dbc-export').addEventListener('click', function () {
+    var z = state.zestek && state.zestek.model;
+    if (!z) { showError('Choose a Zestek file first.'); return; }
+    var m1 = state.tune && state.tune.m1;
+    var names = m1 ? cnFirmwareNames({ zestek: state.zestek, isolator: state.isolator, dash: state.dash ? DASH_MAP : null, sides: state.settings.sides,
+                                       captions: captions() }, m1) : {};
+    var text = dbExport({ zestek: z, m1: m1, names: names });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    a.download = 'car-config-' + new Date().toISOString().slice(0, 10) + '.dbc';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+});
+
+$('plan-count').addEventListener('input', function () { if (state.result) renderPlan(); });
 
 function renderSides() {
     var iso = state.isolator && state.isolator.model;
@@ -129,7 +221,17 @@ function renderSides() {
     Array.prototype.forEach.call(document.querySelectorAll('[data-side]'), function (sel) { sel.value = s[sel.getAttribute('data-side')]; });
     $('sides-hint').textContent = state.result.sidesInferred ? '(worked out from the routes)' : '(set by you)';
     $('sides-reset').hidden = state.result.sidesInferred;
+    $('speeds').innerHTML = ['A', 'B'].map(function (b) {
+        var on = state.result.speeds.filter(function (x) { return x.side === b && x.dev !== 'isolator'; });
+        var bus = state.result.speeds.filter(function (x) { return x.side === b && x.dev === 'isolator'; })[0];
+        return 'Bus ' + b + ' ' + esc(bus ? rateText(bus.kbit) : '?') + (on.length ? ' (' + on.map(function (x) {
+            var bad = bus && x.kbit !== null && bus.kbit !== null && x.kbit !== bus.kbit;
+            return '<span class="' + (bad ? 'bad' : '') + '">' + esc(x.what.replace(/ CAN Bus 2$/, '') + (bad ? ' ' + rateText(x.kbit) : '')) + '</span>';
+        }).join(', ') + ')' : '');
+    }).join(' · ');
 }
+
+function rateText(k) { return k === null ? 'unknown' : k >= 1000 ? (k / 1000) + ' Mbit/s' : k + ' kbit/s'; }
 
 var SEV = { bad: ['fail', 'Problem'], warn: ['warn', 'Check'], info: ['info', 'Note'], ok: ['ok', 'OK'] };
 
@@ -497,6 +599,8 @@ function renderFiles() {
         state.devices.map(function (d) {
             return '<tr><td>' + esc(d.name) + '</td><td>' + (d.kind === 'zestek' ? 'Zestek wheel' : 'CANisolator') + '</td><td>' + esc(d.fileName || '') + '</td>' +
                 '<td>' + esc(fmtDate(d.saved)) + '</td><td>' + esc(fmtDate(d.imported)) + '</td><td class="actions">' +
+                (state.devices.filter(function (x) { return x.kind === d.kind; }).length > 1
+                    ? '<button class="btn btn-small btn-secondary" data-compare="' + esc(d.id) + '" title="What changed between this file and another of the same device">Compare…</button> ' : '') +
                 '<button class="btn btn-small btn-secondary" data-rename="' + esc(d.id) + '">Rename</button> ' +
                 '<button class="btn btn-small btn-danger" data-delete="' + esc(d.id) + '">Delete</button></td></tr>';
         }).join('') + '</tbody>';
@@ -505,8 +609,9 @@ function renderFiles() {
 $('files-table').addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!b) return;
-    var id = b.getAttribute('data-rename') || b.getAttribute('data-delete'), d = state.devices.filter(function (x) { return x.id === id; })[0];
+    var id = b.getAttribute('data-rename') || b.getAttribute('data-delete') || b.getAttribute('data-compare'), d = state.devices.filter(function (x) { return x.id === id; })[0];
     if (!d) return;
+    if (b.hasAttribute('data-compare')) { openCompare(d); return; }
     if (b.hasAttribute('data-rename')) {
         var name = window.prompt('Name for this configuration:', d.name);
         if (!name || !name.trim()) return;
@@ -519,6 +624,42 @@ $('files-table').addEventListener('click', function (e) {
         }).then(saveSelection).then(analyze).catch(function (err) { showError(err.message); });
     }
 });
+
+// =========================================================================
+// Compare two stored files of one device (config-diff.js)
+// =========================================================================
+
+/** Opens the comparison with `d` as the newer file and the next older file of the same device as the older one. */
+function openCompare(d) {
+    var same = state.devices.filter(function (x) { return x.kind === d.kind; });   // newest first
+    var older = same[same.indexOf(d) + 1] || same.filter(function (x) { return x !== d; })[0];
+    var opts = same.map(function (x) { return '<option value="' + esc(x.id) + '">' + esc(x.name + (x.saved ? ' — ' + fmtDate(x.saved) : '')) + '</option>'; }).join('');
+    $('compare-a').innerHTML = opts; $('compare-b').innerHTML = opts;
+    $('compare-a').value = older.id; $('compare-b').value = d.id;
+    $('compare-box').hidden = false;
+    runCompare();
+    $('compare-box').scrollIntoView({ block: 'nearest' });
+}
+
+function runCompare() {
+    var a = $('compare-a').value, b = $('compare-b').value;
+    var kind = (state.devices.filter(function (x) { return x.id === b; })[0] || {}).kind;
+    $('compare-result').innerHTML = '<p class="muted">Comparing…</p>';
+    Promise.all([dsLoad(a), dsLoad(b)]).then(function (r) {
+        var parse = kind === 'zestek' ? zcParse : icParse;
+        var rows = cdCompare(kind, parse(r[0].data), parse(r[1].data));
+        $('compare-result').innerHTML = a === b ? '<p class="muted">Choose two different files.</p>' : !rows.length ? '<p class="muted">No differences in the settings Car Config reads.</p>' :
+            '<div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Setting</th><th>Before</th><th>After</th></tr></thead><tbody>' +
+            rows.map(function (x) {
+                return '<tr class="cc-diff-' + x.change + '"><td>' + esc(x.key) + '</td><td>' + (x.before === null ? '<span class="muted">(none)</span>' : esc(x.before)) + '</td><td>' +
+                    (x.after === null ? '<span class="muted">(removed)</span>' : esc(x.after)) + '</td></tr>';
+            }).join('') + '</tbody></table></div><p class="hint">' + rows.length + ' difference' + (rows.length === 1 ? '' : 's') + '.</p>';
+    }).catch(function (err) { $('compare-result').innerHTML = '<p class="bad">' + esc(err.message) + '</p>'; });
+}
+
+$('compare-a').addEventListener('change', runCompare);
+$('compare-b').addEventListener('change', runCompare);
+$('compare-close').addEventListener('click', function () { $('compare-box').hidden = true; });
 
 // =========================================================================
 // Controls and startup
