@@ -72,6 +72,9 @@
       <h2 id="wheel-title">Steering wheel</h2>
       <div class="cc-wheel-tools">
         <label class="btn btn-small btn-secondary cc-file-btn">Wheel picture… <input type="file" id="wheel-image" accept="image/png,image/jpeg,image/webp,image/gif"></label>
+        <span class="cc-seg" id="wheel-lights" role="group" aria-label="Button lights">Lights:
+          <button class="btn btn-small btn-secondary" data-view="rest" aria-pressed="true" title="Button lights at rest (Zestek: Button light)">At rest</button><button
+            class="btn btn-small btn-secondary" data-view="on" aria-pressed="false" title="Button lights when the button is on (Zestek: Indicator light)">On</button></span>
         <button class="btn btn-small btn-secondary" id="wheel-edit" aria-pressed="false">Move labels</button>
         <button class="btn btn-small btn-secondary" id="wheel-reset" hidden>Reset positions</button>
         <span class="hint" id="wheel-hint">Click a control for its whole path. Use a straight-on photo of the wheel's front.</span>

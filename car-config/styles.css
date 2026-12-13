@@ -17,7 +17,20 @@
 
 .cc-wheel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .cc-file-btn input { display: none; }
-#wheel-edit[aria-pressed="true"] { border-color: #E31837; color: #fff; }
+#wheel-edit[aria-pressed="true"], #wheel-lights button[aria-pressed="true"] { border-color: #E31837; color: #fff; }
+.cc-seg { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; color: #999; }
+#wheel-lights button[aria-pressed="false"] { color: #999; }
+
+/* Button lights: a glowing ring in the configured colour around each lit button, under the marker. */
+.cc-light { position: absolute; width: 4.2%; aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: auto; z-index: 2;
+  border: 3px solid var(--led); box-shadow: 0 0 10px 3px var(--led), inset 0 0 8px 2px var(--led); background: color-mix(in srgb, var(--led) 25%, transparent); }
+.cc-light.off { border: 2px dashed #666; box-shadow: none; background: transparent; }
+.cc-light.blink { animation: cc-blink 1s steps(1, end) infinite; }
+@keyframes cc-blink { 50% { border-color: transparent; box-shadow: none; background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .cc-light.blink { animation: none; border-style: dotted; } }
+.cc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: -1px; border: 1px solid rgba(255,255,255,.35); }
+.cc-swatch.off { background: transparent; border: 1px dashed #777; }
+.cc-light-line { color: #999; }
 
 /* Wheel figure: picture in the middle, label columns on both sides, SVG leader lines over everything. */
 .cc-wheel { position: relative; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(360px, 2.4fr) minmax(220px, 1fr); gap: 12px; align-items: stretch; }

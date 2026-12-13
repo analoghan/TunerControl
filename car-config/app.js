@@ -21,7 +21,8 @@ var state = {
     settings: {},           // car| settings: selection, sides, wheel-image, wheel-positions, wheel-captions
     result: null,
     selected: null,         // control id
-    editing: false
+    editing: false,
+    lightView: 'rest'   // wheel picture shows the button lights at rest or on
 };
 
 function showError(msg) { $('error').textContent = msg || ''; $('error').hidden = !msg; }
@@ -234,7 +235,22 @@ function labelHtml(ctl) {
         return '<div class="cc-fn' + (assigned ? '' : ' none') + '" title="' + esc(text + (m1.length ? ' → ' + m1.join('; ') : '') + (r.note ? ' — ' + r.note : '')) + '">' +
             '<span class="cc-dot ' + rowLevel(r) + '"></span>' + esc(text) + (m1.length ? ' <span class="cc-m1">→ ' + esc(m1.join('; ')) + '</span>' : '') + '</div>';
     }).filter(function (h, i) { return rows[i].output || rows[i].key.kind === 'hub' || rows.length === 1; });
-    return '<div class="cc-name">' + esc(cap || ctl.label) + '</div>' + lines.join('');
+    return '<div class="cc-name">' + esc(cap || ctl.label) + '</div>' + lines.join('') + (ctl.light ? '<div class="cc-fn cc-light-line">' + lightHtml(ctl.light) + '</div>' : '');
+}
+
+function swatch(l) {
+    return '<span class="cc-swatch' + (l.on ? '' : ' off') + '" style="' + (l.on ? 'background:' + l.color : '') + '" title="' + (l.on ? l.color : 'light off') + '"></span>';
+}
+
+/** "Light ● at rest, ● while toggled on (blinks)" */
+function lightHtml(light) {
+    return 'Light ' + swatch(light.rest) + (light.rest.on ? '' : ' off') + ' at rest, ' + swatch(light.active) +
+        (light.active.on ? '' : ' off') + ' ' + esc(light.when) + (light.active.on && light.active.blink ? ' (blinks)' : '');
+}
+
+function lightText(light) {
+    return 'Light: ' + (light.rest.on ? light.rest.color : 'off') + ' at rest, ' + (light.active.on ? light.active.color : 'off') + ' ' + light.when +
+        (light.active.on && light.active.blink ? ', blinking' : '');
 }
 
 var PLACEHOLDER = '<svg class="cc-placeholder" viewBox="0 0 1920 1080" role="img" aria-label="Wheel outline (choose a picture of your wheel)">' +
@@ -260,6 +276,11 @@ function renderWheel() {
         }).join('') + '</div>';
     }
     var stage = '<div class="cc-stage" id="stage">' + (state.imageUrl ? '<img id="wheel-img" src="' + esc(state.imageUrl) + '" alt="Steering wheel">' : PLACEHOLDER) +
+        ctls.filter(function (c) { return c.light; }).map(function (c) {
+            var p = controlPos(c), l = c.light[state.lightView === 'on' ? 'active' : 'rest'];
+            return '<span class="cc-light' + (l.on ? '' : ' off') + (state.lightView === 'on' && l.on && l.blink ? ' blink' : '') + '" style="left:' + (p.x * 100) + '%;top:' + (p.y * 100) + '%' +
+                (l.on ? ';--led:' + l.color : '') + '" title="' + esc(c.label + ' — ' + lightText(c.light)) + '"></span>';
+        }).join('') +
         ctls.map(function (c) {
             var p = controlPos(c);
             return '<button class="cc-marker ' + controlLevel(controlRows(c.id)) + (state.selected === c.id ? ' hot' : '') + '" data-ctl="' + esc(c.id) +
@@ -312,6 +333,7 @@ function renderDetail() {
             return '<tr><td>' + esc(r.slot || '') + '</td><td><span class="cc-dot ' + rowLevel(r) + '"></span>' + esc(fnText(r)) + '</td><td>' + esc(modeText(r)) + '</td>' +
                 '<td class="mono">' + esc(canText(r)) + '</td><td>' + reachesHtml(r, true) + '</td></tr>';
         }).join('') + '</tbody></table>' +
+        (ctl.light ? '<p>' + lightHtml(ctl.light) + '</p>' : '') +
         '<p class="cc-caption"><label>Your caption: <input type="text" id="caption-input" value="' + esc(cap) + '" placeholder="' + esc(ctl.label) +
         '" maxlength="40"></label> <button class="btn btn-small btn-secondary" id="caption-save">Save</button></p>';
 }
@@ -388,6 +410,14 @@ $('control-detail').addEventListener('click', function (e) {
     state.settings['wheel-captions'] = caps;
     dsSetSetting('wheel-captions', caps).then(renderWheel).catch(function (err) { showError('Could not save the caption: ' + err.message); });
 });
+Array.prototype.forEach.call(document.querySelectorAll('#wheel-lights button'), function (b) {
+    b.addEventListener('click', function () {
+        state.lightView = b.getAttribute('data-view');
+        Array.prototype.forEach.call(document.querySelectorAll('#wheel-lights button'), function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+        renderWheel();
+    });
+});
+
 $('wheel-edit').addEventListener('click', function () {
     state.editing = !state.editing;
     this.setAttribute('aria-pressed', String(state.editing));

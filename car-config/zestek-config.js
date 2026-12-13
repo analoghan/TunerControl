@@ -13,7 +13,7 @@
  *   Keys of the SCX Pro: 0–9 buttons, 10/11 left/right paddle, 12–18 left joystick and 19–25 right joystick (press, up, down,
  *   left, right, rotate left, rotate right), 26–28 left knob and 29–31 right knob (press, up, down).
  *
- *   zcParse(json)  → model { wheel, sendRate, bitRate, streams, outputs, inputs, keys, controls, warnings }
+ *   zcParse(json)  → model { wheel, sendRate, bitRate, streams, outputs, inputs, keys, controls (each with .light for buttons 1–10), warnings }
  *   ZC_SCX_PRO     the SCX Pro layout: controls with their keys and default label positions on a front photo (fractions)
  */
 
@@ -105,8 +105,11 @@ function zcParse(json) {
         }
         return key;
     });
+    var leds = Array.isArray(json.single_led_config) ? json.single_led_config : [];
     var controls = ZC_SCX_PRO.controls.map(function (ctl) {
+        var key = ctl.keys.length === 1 ? keys[ctl.keys[0]] : null;
         return { id: ctl.id, label: ctl.label, where: ctl.where, x: ctl.x, y: ctl.y,
+                 light: key && key.key < ZC_LIT_BUTTONS ? zcLight(leds[key.key], key) : null,
                  functions: ctl.keys.map(function (k, j) { return { slot: ctl.slots ? ctl.slots[j] : null, key: keys[k] }; }) };
     });
     return {
@@ -119,6 +122,28 @@ function zcParse(json) {
         inputs: inBool.concat(inInt.map(function (f) { return Object.assign(f, { integer: true }); })).filter(function (f) { return f.active; }),
         keys: keys, controls: controls, warnings: warnings
     };
+}
+
+/** Buttons 1–10 have an RGB light each (single_led_config[key]); the paddles, joysticks and knobs have none of their own. */
+var ZC_LIT_BUTTONS = 10;
+
+function zcHex(rgb) {
+    return '#' + (rgb || [0, 0, 0]).slice(0, 3).map(function (v) { return ('0' + Math.max(0, Math.min(255, v | 0)).toString(16)).slice(-2); }).join('');
+}
+
+/**
+ * A button's light as Zestek Workstation sets it (button page, two tabs): color[0] = "Button light", shown at rest;
+ * color[1] = "Indicator light", shown when the button is on: toggled on in lock mode, or in tap mode while its input
+ * channel (key config byte 3) reads 1 (or, with no channel, while held). Key byte 1 makes the indicator blink.
+ * power_off = that light is switched off. → { rest: { color, on }, active: { color, on, blink }, when }
+ */
+function zcLight(led, key) {
+    if (!led || !Array.isArray(led.color) || led.color.length < 2) return null;
+    var c0 = led.color[0], c1 = led.color[1];
+    var openCan = key.kind === 'open-can';
+    var when = !openCan ? 'set by ' + key.typeName : key.lock ? 'while toggled on' : key.led ? 'while ' + key.led.name + ' is 1' : 'while held';
+    return { rest: { color: zcHex(c0.rgb), on: !c0.power_off },
+             active: { color: zcHex(c1.rgb), on: !c1.power_off, blink: openCan && !!key.blink }, when: when };
 }
 
 /** One-line description of what a key does: "Horn (0x178 B0 bit 7) · momentary". */

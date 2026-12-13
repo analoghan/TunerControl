@@ -116,6 +116,25 @@ test('Zestek: streams, outputs, key bindings and the SCX Pro control layout', fu
     assert.throws(function () { C.zcParse({}); }, /Not a Zestek/);
 });
 
+test('Zestek: button light colours at rest and on, blink, and when the indicator shows', function () {
+    var j = zscp(), white = function (off) { return { power_off: off ? 1 : 0, rgb: [255, 255, 255] }; };
+    j.single_led_config = [];
+    for (var i = 0; i < 12; i++) j.single_led_config.push({ color: [white(), white(), white(), white()] });
+    j.single_led_config[0].color[0] = { power_off: 0, rgb: [255, 107, 0] };
+    j.single_led_config[0].color[1] = white(true);
+    j.single_led_config[1].color[0] = white(true);
+    j.single_led_config[1].color[1] = { power_off: 0, rgb: [0, 255, 0] };
+    j.key_config[1].config_buffer = [1, 1, 0, 0];   // button 2: tap mode, blinks, LED from CruiseEnable
+    var z = C.zcParse(j), ctl = function (id) { return z.controls.filter(function (c) { return c.id === id; })[0]; };
+    assert.deepStrictEqual(plain(ctl('button-1').light), { rest: { color: '#ff6b00', on: true }, active: { color: '#ffffff', on: false, blink: false }, when: 'while held' });
+    assert.deepStrictEqual(plain(ctl('button-2').light), { rest: { color: '#ffffff', on: false }, active: { color: '#00ff00', on: true, blink: true }, when: 'while CruiseEnable is 1' });
+    j.key_config[1].config_buffer = [1, 0, 1, 0];   // lock mode: the input channel no longer applies
+    assert.strictEqual(C.zcParse(j).controls.filter(function (c) { return c.id === 'button-2'; })[0].light.when, 'while toggled on');
+    assert.strictEqual(ctl('paddle-left').light, null, 'paddles have no light');
+    delete j.single_led_config;
+    assert.strictEqual(C.zcParse(j).controls[0].light, null, 'older files without colours');
+});
+
 test('Zestek: an output past the end of its frame is a warning', function () {
     var j = zscp();
     j.can_config.out_boolean_data[5].start_position = 20;   // 0x178 is 2 bytes
