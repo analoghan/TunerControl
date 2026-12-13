@@ -18,6 +18,8 @@
  *                   canNetworks: [CAN networks, see harness/harness-can.js] }
  *   runs           saved analysis runs (tuning history): tool ('ve' | 'transient' | 'knock' | 'fuel-pressure' | 'log-health' | 'ignition' | 'cl-period' | 'pulls'), the log, the tune
  *                  that was in the ECU, and the run's settings, summary and detail (JSON); id is a random UUID
+ *   device_configs configuration files of other devices in the car (car-config/ page): kind 'zestek' (Zestek .zscp) or
+ *                  'isolator' (CANisolator settings JSON); id = SHA-256 of JSON.stringify(data), so the same file is stored once
  * View
  *   cell_values    cells joined with tune and item names — the easiest table for ad-hoc SQL
  */
@@ -29,7 +31,7 @@ var path = require('path');
 var DatabaseSync = require('node:sqlite').DatabaseSync;
 var parser = require('../lib/m1pkg-parser.js');
 
-var SCHEMA_VERSION = 5;
+var SCHEMA_VERSION = 6;
 var SCHEMA = [
     'CREATE TABLE IF NOT EXISTS packages (' +
     '  pk INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, file_name TEXT, file_size INTEGER, imported_at TEXT NOT NULL,' +
@@ -63,6 +65,9 @@ var SCHEMA = [
     '  id TEXT PRIMARY KEY, tool TEXT NOT NULL, created TEXT NOT NULL, log_name TEXT, log_time TEXT, serial INTEGER,' +
     '  tune_id TEXT, tune_name TEXT, note TEXT, summary_json TEXT NOT NULL, data_json TEXT NOT NULL)',
     'CREATE INDEX IF NOT EXISTS runs_by_tool ON runs (tool, log_time)',
+    'CREATE TABLE IF NOT EXISTS device_configs (' +
+    '  id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, file_name TEXT, saved TEXT, imported TEXT NOT NULL,' +
+    '  note TEXT, data_json TEXT NOT NULL)',
     'CREATE VIEW IF NOT EXISTS cell_values AS' +
     '  SELECT p.id AS package_id, p.tune_name, p.modified, n.name AS item_name, c.cell_key, c.value, c.text_value' +
     '  FROM cells c JOIN packages p ON p.pk = c.package_pk JOIN item_names n ON n.id = c.name_id'
@@ -155,14 +160,14 @@ TuneStore.prototype.importFile = function (id, fileName, bytes) {
 /**
  * Restore a backup: a full backup (format 'tunercontrol-backup', exportBackup) or an older M1-only one
  * ('tunercontrol-m1-backup': packages, resource names, runs). Adds what is missing and keeps what is already stored
- * (same id); resource names are set. Returns counts { packages, resourceNames, runs, harnesses, revisions, systems, images }.
+ * (same id); resource names are set. Returns counts { packages, resourceNames, runs, harnesses, revisions, systems, images, devices }.
  */
 TuneStore.prototype.importBackup = function (backup) {
     var full = backup && backup.format === 'tunercontrol-backup';
     if (!backup || (!full && backup.format !== 'tunercontrol-m1-backup') || !Array.isArray(backup.packages)) {
         throw new Error('Not a TunerControl backup file');
     }
-    var self = this, n = { packages: 0, resourceNames: 0, runs: 0, harnesses: 0, revisions: 0, systems: 0, images: 0 };
+    var self = this, n = { packages: 0, resourceNames: 0, runs: 0, harnesses: 0, revisions: 0, systems: 0, images: 0, devices: 0 };
     var files = {};
     (backup.packageFiles || []).forEach(function (f) { if (f && f.id && f.data) files[f.id] = f; });
     this.transaction(function () {
@@ -203,6 +208,13 @@ TuneStore.prototype.importBackup = function (backup) {
                 sys.updated || new Date().toISOString(), JSON.stringify({ harnesses: sys.harnesses || [], manual: sys.manual || [],
                     rejected: sys.rejected || [], canNetworks: sys.canNetworks || [] }));
             n.systems++;
+        });
+        (backup.deviceConfigs || []).forEach(function (d) {
+            if (!d || !d.id || DEVICE_KINDS.indexOf(d.kind) < 0 || !d.data || self.getDeviceConfig(d.id)) return;
+            self.db.prepare('INSERT INTO device_configs (id, kind, name, file_name, saved, imported, note, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+                .run(d.id, d.kind, d.name || d.kind, d.fileName || null, d.saved || null, d.imported || new Date().toISOString(), d.note || '',
+                     JSON.stringify(d.data));
+            n.devices++;
         });
     });
     return n;
@@ -419,8 +431,60 @@ TuneStore.prototype.exportBackup = function () {
         harnessSystems: this.listHarnessSystems(),
         harnessImages: this.db.prepare('SELECT id, mime, data FROM harness_images ORDER BY id').all().map(function (r) {
             return { id: r.id, mime: r.mime, data: Buffer.from(r.data).toString('base64') };
-        })
+        }),
+        deviceConfigs: this.listDeviceConfigs().map(function (d) { return self.getDeviceConfig(d.id); })
     };
+};
+
+// --- Device configs (car-config/ page) ---------------------------------------------------------------------
+
+var DEVICE_KINDS = ['zestek', 'isolator'];
+
+function deviceRecord(r, full) {
+    var rec = { id: r.id, kind: r.kind, name: r.name, fileName: r.file_name, saved: r.saved, imported: r.imported, note: r.note || '' };
+    if (full) rec.data = JSON.parse(r.data_json);
+    return rec;
+}
+
+/** Device config summaries (no data), newest file first. */
+TuneStore.prototype.listDeviceConfigs = function () {
+    return this.db.prepare('SELECT id, kind, name, file_name, saved, imported, note FROM device_configs ORDER BY COALESCE(saved, imported) DESC')
+        .all().map(function (r) { return deviceRecord(r, false); });
+};
+
+TuneStore.prototype.getDeviceConfig = function (id) {
+    var r = this.db.prepare('SELECT * FROM device_configs WHERE id = ?').get(id);
+    return r ? deviceRecord(r, true) : null;
+};
+
+/**
+ * Store a device config { kind, name, fileName, saved, note, data }. The id is the SHA-256 of JSON.stringify(data), so the same
+ * file is stored once: returns { record, duplicate }.
+ */
+TuneStore.prototype.saveDeviceConfig = function (cfg) {
+    if (!cfg || DEVICE_KINDS.indexOf(cfg.kind) < 0) throw new Error('kind must be one of ' + DEVICE_KINDS.join(', '));
+    if (!cfg.data || typeof cfg.data !== 'object') throw new Error('data is required');
+    var id = require('crypto').createHash('sha256').update(JSON.stringify(cfg.data)).digest('hex');
+    var have = this.getDeviceConfig(id);
+    if (have) return { record: have, duplicate: true };
+    this.db.prepare('INSERT INTO device_configs (id, kind, name, file_name, saved, imported, note, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, cfg.kind, String(cfg.name || cfg.kind), cfg.fileName || null, cfg.saved || null, new Date().toISOString(),
+             String(cfg.note || ''), JSON.stringify(cfg.data));
+    return { record: this.getDeviceConfig(id), duplicate: false };
+};
+
+/** Rename or set the note of a device config. Returns the record, or null when it doesn't exist. */
+TuneStore.prototype.updateDeviceConfig = function (id, fields) {
+    var have = this.getDeviceConfig(id);
+    if (!have) return null;
+    this.db.prepare('UPDATE device_configs SET name = ?, note = ? WHERE id = ?').run(
+        typeof fields.name === 'string' && fields.name.trim() ? fields.name.trim() : have.name,
+        typeof fields.note === 'string' ? fields.note : have.note, id);
+    return this.getDeviceConfig(id);
+};
+
+TuneStore.prototype.deleteDeviceConfig = function (id) {
+    return this.db.prepare('DELETE FROM device_configs WHERE id = ?').run(id).changes > 0;
 };
 
 // --- Tuning history: saved analysis runs ---------------------------------------------------------------

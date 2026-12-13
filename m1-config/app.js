@@ -1122,8 +1122,16 @@ function chooseBackend() {
     });
 }
 
+// Deep link from other pages (Car Config): ?tune=<package id>&follow=<entity key, e.g. r:firmware10 or g:Driver.Switch 6>
+var startParams = new URLSearchParams(window.location.search);
+
 chooseBackend().then(function () {
     return storeResourceNames().then(function (names) { state.resourceNames = names; });
 }).then(refreshHistory).then(reparseStale).then(function () {
-    if (state.packages.length) return viewPackage(state.packages[state.packages.length - 1].id);
+    var want = startParams.get('tune');
+    var has = want && state.packages.some(function (p) { return p.id === want; });
+    if (state.packages.length) return viewPackage(has ? want : state.packages[state.packages.length - 1].id);
+}).then(function () {
+    var key = startParams.get('follow');
+    if (key && state.current) openFollow(key, 'new');
 }).catch(function (err) { showError(err.message || String(err)); });

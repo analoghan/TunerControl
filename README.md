@@ -17,7 +17,7 @@ Transmission** and **Calculators**.
 
 The MoTeC M1 page groups its tools in the calibration order: **Check the log** (Log Health, Log Viewer, Cross-Tool Diagnostics, Pull Report), **Airflow & fuel
 model** (VE, MAP Rescale, Closed-Loop Period, Charge Cooling, Transient Fuel), **Direct injection** (Injector Characterization, DI Fuel Pressure, DI Injection Timing,
-Duty Cycle), **Ignition, knock & idle** (Knock Analyzer, Ignition Review, Idle), and **Tunes & wiring** (M1 Config Viewer, Tuning History, Harness Builder), with Backup & Restore below.
+Duty Cycle), **Ignition, knock & idle** (Knock Analyzer, Ignition Review, Idle), and **Tunes & wiring** (M1 Config Viewer, Tuning History, Harness Builder, Car Config, CANisolator Config Tool), with Backup & Restore below.
 
 The MoTeC M1 tools are built around a supercharged GM Gen V LT4 (M142 ECU + E888 expander) but work with any M1 log. Analysis tools that need tune
 values can use a tune stored in the M1 Config Viewer (suggested from the log's ECU serial and time) or a `.m1pkg` file, and most can save their
@@ -200,11 +200,26 @@ Design and check wiring harnesses built around the M1 ECU.
   cavities added, removed, changed or rewired, header and picture changes and wire lengths; links into the editor and a PDF section
 - Every save is a revision (server or browser storage), and single revisions can be deleted; export back to `.xlsx` in the same layout, styled (title bar, shaded headings, alternating rows), pictures included and scaled to at most 320 × 240 px
 
+### Car Config
+Reached from the M1 Config Viewer (Car Config button) and the MoTeC menu.
+- Imports the Zestek wheel's `.zscp` (Zestek Workstation) and CANisolator settings files, stores each once (server or browser), and
+  reads the dash's CAN map from `car-config/dash-map.js`
+- Follows every wheel control to its function: CAN bit → isolator route (and transform) → M1 FIRMWARE channel → the tune function
+  that uses it (links into the Config Viewer's Follow), or the dash keypad bit; frames the M1 sends to the dash and wheel the same way
+- Labelled wheel picture (your own photo, dots draggable, captions per control), a frames table, and findings: transforms copying
+  bytes a frame does not have, merged bits nothing reads, frames blocked by the isolator, the isolator's default passing unrouted
+  frames to the M1, outputs on no button or on two controls, keys in OEM Adapter mode
+
+### CANisolator Config Tool
+`canisolator/index.html` is a copy of the CANisolator's own config tool (`CANIsolator/ConfigTool/index.html`), refreshed with
+`node tools/sync-canisolator.js`. TunerControl adds links, More… → Save to TunerControl and From TunerControl… (stored settings).
+USB and Bluetooth need Chrome/Edge on `localhost` or https.
+
 ### Backup & Restore
 
 - One JSON file with everything stored, from the server or browser storage: every tune with its original `.m1pkg`, resource names
-  and labels, the tuning history, harnesses with every revision, harness systems with their joins and CAN networks, harness pictures
-  and page settings
+  and labels, the tuning history, harnesses with every revision, harness systems with their joins and CAN networks, harness pictures,
+  device configs (Zestek, CANisolator) and page settings
 - Restores into a server or a browser (empty or not): adds what is missing and keeps anything already there with the same id, so it
   is safe to run twice; older M1 Config Viewer backups restore too
 
@@ -296,6 +311,10 @@ harness/                    — Harness Builder: harness-model.js, harness-build
                               harness-diff.js (revision compare), harness-diagram.js, harness-system.js, harness-can.js,
                               harness-tune.js, harness-store.js
 
+car-config/                 — Car Config: zestek-config.js (.zscp), isolator-config.js (CANisolator settings), dash-map.js,
+                              can-bits.js (bit numbering), car-check.js (cross-checks), device-store.js (stored configs)
+canisolator/                — CANisolator config tool copy (tools/sync-canisolator.js) + tc-bridge.js (TunerControl storage)
+
 backup/                     — Backup & Restore page (backup-page.js; the format and both backends are in lib/backup.js)
 
 haltech/                    — Haltech menu and ve-table/ (Haltech NSP VE Table Tuning)
@@ -361,6 +380,7 @@ node tests/test-ve-lambda-delay.js        # VE lambda delay from the tune
 node tests/test-log-health.js             # Log Health checks
 node tests/test-idle-review.js            # Idle pull-aways, feed forward by coolant, Log Health starts
 node tests/test-knock-profile.js          # Knock Noise Profile: humps, noise vs knock, timing test between logs
+node tests/test-car-config.js             # Car Config: Zestek / CANisolator parsing, bit numbering, cross-checks
 ```
 
 The other `tests/test-*.js` files run in the browser suite only.

@@ -104,7 +104,7 @@ test('full backup: harnesses with every revision, systems with CAN networks, ima
     var backup = JSON.parse(JSON.stringify(a.exportBackup()));
     assert.strictEqual(backup.format, 'tunercontrol-backup');
     var b = new TuneStore(':memory:');
-    assert.deepStrictEqual(b.importBackup(backup), { packages: 1, resourceNames: 0, runs: 1, harnesses: 1, revisions: 2, systems: 1, images: 1 });
+    assert.deepStrictEqual(b.importBackup(backup), { packages: 1, resourceNames: 0, runs: 1, harnesses: 1, revisions: 2, systems: 1, images: 1, devices: 0 });
     var got = b.getHarness(h.id);
     assert.deepStrictEqual(got.revisions.map(function (r) { return r.revision + ' ' + r.note; }), ['3 third', '1 import'], 'revisions keep their numbers and notes');
     assert.deepStrictEqual(got.data, model);
@@ -112,7 +112,7 @@ test('full backup: harnesses with every revision, systems with CAN networks, ima
     var s2 = b.listHarnessSystems()[0];
     assert.deepStrictEqual([s2.id, s2.harnesses, s2.canNetworks[0].name], [sys.id, [h.id], 'CAN 1']);
     assert.deepStrictEqual(Buffer.from(b.getHarnessImage(sha(Buffer.from('png'))).data).toString(), 'png');
-    assert.deepStrictEqual(b.importBackup(backup), { packages: 0, resourceNames: 0, runs: 0, harnesses: 0, revisions: 0, systems: 0, images: 0 },
+    assert.deepStrictEqual(b.importBackup(backup), { packages: 0, resourceNames: 0, runs: 0, harnesses: 0, revisions: 0, systems: 0, images: 0, devices: 0 },
         'restoring twice adds nothing');
 });
 
@@ -199,6 +199,56 @@ test('HTTP API: harness systems', function () {
                 return fetch(base + '/' + id, { method: 'DELETE', headers: headers });
             })
             .then(function (r) { assert.strictEqual(r.status, 204); })
+            .finally(function () { server.close(); });
+    });
+});
+
+test('stores device configs once (id = SHA-256 of the data), updates, deletes and backs them up', function () {
+    var store = new TuneStore(':memory:');
+    var data = { can_config: { stream_config: [] }, key_config: [] };
+    var a = store.saveDeviceConfig({ kind: 'zestek', name: 'Wheel', fileName: 'w.zscp', saved: '2026-12-13T12:00:00Z', data: data });
+    assert.strictEqual(a.duplicate, false);
+    assert.strictEqual(a.record.id, sha(Buffer.from(JSON.stringify(data))), 'same id as the browser computes');
+    assert.strictEqual(store.saveDeviceConfig({ kind: 'zestek', name: 'Again', data: data }).duplicate, true);
+    store.saveDeviceConfig({ kind: 'isolator', name: 'Iso', saved: '2026-12-14T12:00:00Z', data: { format: 'CanIsolatorC6-settings', settings: {} } });
+    assert.deepStrictEqual(store.listDeviceConfigs().map(function (d) { return d.name; }), ['Iso', 'Wheel'], 'newest file first');
+    assert.strictEqual(store.listDeviceConfigs()[0].data, undefined, 'the list leaves out the data');
+    assert.throws(function () { store.saveDeviceConfig({ kind: 'nope', data: {} }); });
+    assert.strictEqual(store.updateDeviceConfig(a.record.id, { name: 'Aston wheel', note: 'Dec' }).name, 'Aston wheel');
+    var copy = new TuneStore(':memory:');
+    assert.strictEqual(copy.importBackup(store.exportBackup()).devices, 2);
+    assert.deepStrictEqual(copy.getDeviceConfig(a.record.id).data, data);
+    assert.strictEqual(copy.importBackup(store.exportBackup()).devices, 0, 'restoring twice adds nothing');
+    assert.ok(store.deleteDeviceConfig(a.record.id));
+    assert.strictEqual(store.getDeviceConfig(a.record.id), null);
+});
+
+test('HTTP API: device configs', function () {
+    var server = createServer(new TuneStore(':memory:'));
+    return new Promise(function (resolve) { server.listen(0, '127.0.0.1', resolve); }).then(function () {
+        var base = 'http://127.0.0.1:' + server.address().port + '/api/device-configs';
+        var headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }, id;
+        var body = JSON.stringify({ kind: 'isolator', name: 'Iso', data: { format: 'CanIsolatorC6-settings', settings: { routes: [] } } });
+        return fetch(base, { method: 'POST', headers: headers, body: body })
+            .then(function (r) { assert.strictEqual(r.status, 201); return r.json(); })
+            .then(function (r) {
+                id = r.record.id;
+                return fetch(base, { method: 'POST', headers: headers, body: body });
+            })
+            .then(function (r) { assert.strictEqual(r.status, 200, 'duplicate'); return fetch(base + '/' + id, { headers: headers }); })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                assert.deepStrictEqual(d.data.settings, { routes: [] });
+                return fetch(base + '/' + id, { method: 'PUT', headers: headers, body: JSON.stringify({ name: 'Renamed' }) });
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                assert.strictEqual(d.name, 'Renamed');
+                return fetch(base, { method: 'POST', headers: headers, body: JSON.stringify({ kind: 'isolator' }) });
+            })
+            .then(function (r) { assert.strictEqual(r.status, 400); return fetch(base + '/' + id, { method: 'DELETE', headers: headers }); })
+            .then(function (r) { assert.strictEqual(r.status, 204); return fetch(base + '/' + id, { headers: headers }); })
+            .then(function (r) { assert.strictEqual(r.status, 404); })
             .finally(function () { server.close(); });
     });
 });

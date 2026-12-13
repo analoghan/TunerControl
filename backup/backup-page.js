@@ -81,7 +81,7 @@
             $('bk-preview').hidden = true;
             var parts = [['tune', 'tunes', n.packages], ['resource name or label', 'resource names and labels', n.resourceNames],
                 ['tuning history run', 'tuning history runs', n.runs], ['harness', 'harnesses', n.harnesses],
-                ['harness revision', 'harness revisions', n.revisions], ['system', 'systems', n.systems], ['picture', 'pictures', n.images],
+                ['harness revision', 'harness revisions', n.revisions], ['system', 'systems', n.systems], ['picture', 'pictures', n.images], ['device config', 'device configs', n.devices],
                 ['page setting', 'page settings', n.settings]]
                 .filter(function (p) { return p[2]; }).map(function (p) { return p[2] + ' ' + (p[2] === 1 ? p[0] : p[1]); });
             status(parts.length ? 'Restored ' + parts.join(', ') + '.' : 'Nothing to restore — everything in the backup is already here.');

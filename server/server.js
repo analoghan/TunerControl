@@ -21,7 +21,8 @@
  *   GET    /api/resource-names               { 'HARDWARE|signature': name }
  *   PUT    /api/resource-names               body { key, name } (empty name removes)
  *   GET    /api/backup                       full JSON backup of everything stored (tunes with their files, names and labels,
- *                                            tuning history, harnesses with every revision, systems and CAN networks, images)
+ *                                            tuning history, harnesses with every revision, systems and CAN networks, images,
+ *                                            device configs)
  *   POST   /api/backup                       restore a backup (full, or an older M1-only one) → { added, counts }
  *   GET    /api/harnesses                    wiring harness summaries, newest first
  *   POST   /api/harnesses                    body { name, data, note } → { id, revision, saved }
@@ -40,6 +41,11 @@
  *   DELETE /api/runs/:id
  *   POST   /api/harness-images              body = PNG/JPEG/GIF/WebP bytes (Content-Type image/*) → { id }
  *   GET    /api/harness-images/:id          image bytes (ids are SHA-256 of the content, so cacheable forever)
+ *   GET    /api/device-configs              device config summaries (Zestek wheel, CANisolator), newest first
+ *   POST   /api/device-configs              body { kind, name, fileName, saved, note, data } → { record, duplicate }
+ *   GET    /api/device-configs/:id          one config with its data
+ *   PUT    /api/device-configs/:id          body { name, note } → record
+ *   DELETE /api/device-configs/:id
  */
 
 'use strict';
@@ -282,6 +288,34 @@ function handleApi(req, res, url, store) {
             res.writeHead(200, { 'Content-Type': image.mime, 'Content-Length': image.data.length,
                                  'Cache-Control': 'private, max-age=31536000, immutable' });
             return res.end(Buffer.from(image.data));
+        }
+    }
+
+    if (parts[0] === 'device-configs') {
+        if (parts.length === 1 && method === 'GET') return sendJson(req, res, 200, store.listDeviceConfigs());
+        if (parts.length === 1 && method === 'POST') {
+            return readJson(req).then(function (body) {
+                var result;
+                try { result = store.saveDeviceConfig(body); } catch (err) { throw new HttpError(400, err.message); }
+                sendJson(req, res, result.duplicate ? 200 : 201, result);
+            });
+        }
+        var did = parts[1];
+        if (parts.length === 2 && method === 'GET') {
+            var dev = store.getDeviceConfig(did);
+            if (!dev) throw new HttpError(404, 'Device config not found');
+            return sendJson(req, res, 200, dev);
+        }
+        if (parts.length === 2 && method === 'PUT') {
+            return readJson(req).then(function (body) {
+                var upd = store.updateDeviceConfig(did, body || {});
+                if (!upd) throw new HttpError(404, 'Device config not found');
+                sendJson(req, res, 200, upd);
+            });
+        }
+        if (parts.length === 2 && method === 'DELETE') {
+            if (!store.deleteDeviceConfig(did)) throw new HttpError(404, 'Device config not found');
+            res.writeHead(204); return res.end();
         }
     }
 

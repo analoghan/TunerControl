@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Car Config — TunerControl</title>
+  <link rel="stylesheet" href="../transient-fuel/styles.css">
+  <link rel="stylesheet" href="../lib/findings.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-container">
+    <nav class="top-nav">
+      <a href="../motec/index.html">&larr; Back to MoTeC M1 Tuning</a>
+      <img src="../TunerControlLogo.png" alt="TunerControl" class="nav-logo">
+    </nav>
+
+    <h1>Car Config</h1>
+    <p class="subtitle">The steering wheel, CANisolator and dash settings next to the M1 tune: what every wheel button does, which CAN bits it
+      sends, how the CANisolator passes them, and what the M1 and the dash do with them — checked against each other.</p>
+    <p class="cc-links">
+      <a href="../m1-config/index.html" class="btn btn-secondary">M1 Config Viewer</a>
+      <a href="../canisolator/index.html" class="btn btn-secondary" title="Set up the CANisolator over USB (Chrome or Edge)">CANisolator config tool</a>
+      <a href="../harness/index.html" class="btn btn-secondary" title="CAN networks are drawn in the Harness Builder">Harness Builder (CAN networks)</a>
+      <a href="help.html" class="btn btn-secondary">Help</a>
+    </p>
+
+    <section class="form-section" aria-label="Configurations">
+      <div class="cc-sources">
+        <div class="cc-source">
+          <h3>M1 tune</h3>
+          <select id="tune-select" aria-label="Stored tune"><option value="">— no tune —</option></select>
+          <label class="cc-file">or a .m1pkg file <input type="file" id="tune-file" accept=".m1pkg"></label>
+          <p class="hint" id="tune-hint"></p>
+        </div>
+        <div class="cc-source">
+          <h3>Zestek wheel (.zscp)</h3>
+          <select id="zestek-select" aria-label="Stored Zestek configuration"><option value="">— none —</option></select>
+          <label class="cc-file">Import <input type="file" id="zestek-file" accept=".zscp,.json"></label>
+          <p class="hint" id="zestek-hint"></p>
+        </div>
+        <div class="cc-source">
+          <h3>CANisolator settings</h3>
+          <select id="isolator-select" aria-label="Stored CANisolator settings"><option value="">— none —</option></select>
+          <label class="cc-file">Import <input type="file" id="isolator-file" accept=".json"></label>
+          <p class="hint" id="isolator-hint"></p>
+        </div>
+        <div class="cc-source">
+          <h3>Dash LCD</h3>
+          <label class="cc-check"><input type="checkbox" id="dash-on" checked> Ultimate Gauge Board</label>
+          <p class="hint" id="dash-hint"></p>
+        </div>
+      </div>
+      <div class="cc-sides" id="sides-row" hidden>
+        <span>CANisolator buses:</span>
+        <label>M1 <select data-side="m1"><option>A</option><option>B</option></select></label>
+        <label>Wheel <select data-side="zestek"><option>A</option><option>B</option></select></label>
+        <label>Dash <select data-side="dash"><option>A</option><option>B</option></select></label>
+        <span class="hint" id="sides-hint"></span>
+        <button class="btn btn-small btn-secondary" id="sides-reset" hidden>Use the routes</button>
+      </div>
+      <p class="hint" id="storage-hint"></p>
+      <div id="error" class="error-banner" role="alert" hidden></div>
+    </section>
+
+    <section class="report-block" id="findings-section" hidden>
+      <h2>Checks</h2>
+      <div id="findings"></div>
+    </section>
+
+    <section class="report-block" id="wheel-section" hidden>
+      <h2 id="wheel-title">Steering wheel</h2>
+      <div class="cc-wheel-tools">
+        <label class="btn btn-small btn-secondary cc-file-btn">Wheel picture… <input type="file" id="wheel-image" accept="image/png,image/jpeg,image/webp,image/gif"></label>
+        <button class="btn btn-small btn-secondary" id="wheel-edit" aria-pressed="false">Move labels</button>
+        <button class="btn btn-small btn-secondary" id="wheel-reset" hidden>Reset positions</button>
+        <span class="hint" id="wheel-hint">Click a control for its whole path. Use a straight-on photo of the wheel's front.</span>
+      </div>
+      <div class="cc-wheel" id="wheel"></div>
+      <div id="control-detail" class="cc-detail" hidden></div>
+      <h3>Every wheel function</h3>
+      <div class="table-scroll"><table class="event-table data-table cc-table" id="wheel-table"></table></div>
+    </section>
+
+    <section class="report-block" id="frames-section" hidden>
+      <h2>CAN frames</h2>
+      <p class="section-desc">Every frame one of these devices sends or reads, who is on which side of the CANisolator, and what the
+        isolator does with it (first matching route, else the default for that direction).</p>
+      <div class="table-scroll"><table class="event-table data-table cc-table" id="frames-table"></table></div>
+    </section>
+
+    <section class="report-block" id="files-section" hidden>
+      <h2>Stored device configurations</h2>
+      <div class="table-scroll"><table class="event-table data-table cc-table" id="files-table"></table></div>
+      <p class="hint"><a href="../backup/index.html">Backup &amp; restore</a> includes these files, the wheel picture and the label positions.</p>
+    </section>
+  </div>
+
+  <script src="../lib/xz-decoder.js"></script>
+  <script src="../lib/m1pkg-parser.js"></script>
+  <script src="../m1-config/tune-db.js"></script>
+  <script src="../m1-config/tune-api.js"></script>
+  <script src="../m1-config/tune-source.js"></script>
+  <script src="../m1-config/resource-names.js"></script>
+  <script src="../m1-config/links.js"></script>
+  <script src="../harness/harness-store.js"></script>
+  <script src="device-store.js"></script>
+  <script src="can-bits.js"></script>
+  <script src="zestek-config.js"></script>
+  <script src="isolator-config.js"></script>
+  <script src="dash-map.js"></script>
+  <script src="car-check.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

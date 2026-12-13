@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Car Config — Help</title>
+  <link rel="stylesheet" href="../transient-fuel/styles.css" />
+  <style>
+    .help-content { line-height: 1.7; }
+    .help-content h2 { color: #E31837; margin-top: 28px; margin-bottom: 8px; font-size: 1.2rem; border-bottom: 1px solid #333; padding-bottom: 6px; }
+    .help-content p, .help-content li { color: #ccc; font-size: 0.9rem; }
+    .help-content ul, .help-content ol { padding-left: 20px; }
+    .help-content li { margin-bottom: 6px; }
+    .help-content code { color: #ddd; }
+    .help-content .tip { background: rgba(76,175,80,0.1); border-left: 3px solid #4caf50; padding: 10px 14px; margin: 12px 0; border-radius: 0 4px 4px 0; }
+  </style>
+</head>
+<body>
+  <div class="app-container help-content">
+    <nav class="top-nav">
+      <a href="index.html">&larr; Back to Car Config</a>
+      <img src="../TunerControlLogo.png" alt="TunerControl" class="nav-logo">
+    </nav>
+
+    <h1>Car Config — Help</h1>
+    <p>Car Config puts the settings of the devices around the M1 on one page and follows every signal from end to end: which wheel button
+      sends which CAN bit, whether the CANisolator passes it, which FIRMWARE channel the M1 reads it into, and which function in the tune
+      uses it. The same for the frames the dash and the wheel's lights read.</p>
+
+    <h2>What it reads</h2>
+    <ul>
+      <li><b>M1 tune</b>: any tune stored in the M1 Config Viewer, or a <code>.m1pkg</code> file. The newest stored tune is chosen by default.
+        Its CAN receive messages (CAN.Receive.Custom) and the standard data set it sends are used.</li>
+      <li><b>Zestek wheel</b>: the <code>.zscp</code> file Zestek Workstation saves (Open CAN mode). The streams it sends and reads,
+        the named outputs and inputs, and what each of the 32 keys is bound to.</li>
+      <li><b>CANisolator</b>: a settings file from the config tool (More… → Export settings), or straight from the
+        <a href="../canisolator/index.html">CANisolator config tool</a> in TunerControl with More… → <b>Save to TunerControl</b>.</li>
+      <li><b>Dash LCD</b>: the Ultimate Gauge Board's CAN map is compiled into its firmware, so TunerControl keeps a copy
+        (<code>car-config/dash-map.js</code>). Update it when the dash's README changes.</li>
+    </ul>
+    <p>Imported files are stored once each (the same file imported twice is kept once), with the TunerControl server or in this
+      browser, and are included in Backup &amp; restore.</p>
+
+    <h2>Buses</h2>
+    <p>The CANisolator joins two buses, A and B. Car Config works out which side each device is on from the routes: a route
+      <code>A → B</code> for the M1's frames puts the M1 on A. If that guess is wrong (few routes), choose the sides yourself under the sources.</p>
+
+    <h2>Bit numbering</h2>
+    <p>Every device numbers bits differently. Car Config converts them all to bytes counted from 0 (<code>B0</code> = first data byte) and
+      bits counted from the least significant (bit 0), as in DBC files:</p>
+    <ul>
+      <li><b>Zestek</b> positions and <b>M1 "Big Endian"</b> start bits count from the most significant bit of byte 0: position 0 = B0 bit 7,
+        position 11 = B1 bit 4. That is why the wheel's 16 bits of <code>0x178</code> land on FIRMWARE10–25 in order.</li>
+      <li><b>CANisolator</b> fields follow DBC files (Motorola: start = highest bit; Intel: start = lowest bit).</li>
+    </ul>
+
+    <h2>The wheel picture</h2>
+    <ol>
+      <li><b>Wheel picture…</b> stores a straight-on photo of the wheel's front (once; it is kept with the harness pictures).</li>
+      <li>The dots start where the buttons are on an SCX Pro product photo. If yours is framed differently, press <b>Move labels</b>,
+        drag each dot onto its button, then <b>Done moving</b>. Positions are saved.</li>
+      <li>Click a dot, a label or a table row to see the whole path of that control. <b>Your caption</b> renames it on the picture.</li>
+    </ol>
+    <p>Dot colours: green = reaches a device that uses it, blue = reaches the M1 but nothing in the tune uses it, orange = nothing reads it
+      or the isolator blocks it, grey = not assigned or controls the wheel itself.</p>
+    <p>Controls of the SCX Pro (from Zestek Workstation): 10 buttons (keys 1–10), left and right paddle, two joysticks
+      (push, up, down, left, right, rotate left, rotate right) and two side knobs (push, up, down).</p>
+
+    <h2>Checks</h2>
+    <ul>
+      <li><b>Transform copies bytes a frame doesn't have</b>: a CANisolator copy step reads past the end of the source frame (for example
+        bytes 7–8 of a 2-byte wheel frame), so it always writes 0.</li>
+      <li><b>Nothing reads the bits a transform writes</b>: merged bytes no device reads.</li>
+      <li><b>Unrouted frames pass to the M1</b>: the isolator's default for frames coming towards the M1 is pass, so every chassis frame
+        without a route reaches the M1's CAN bus.</li>
+      <li><b>Blocked</b>: a frame a device needs is dropped by a route or the default.</li>
+      <li><b>Reads bits nobody sends</b>, <b>outputs on no button</b>, <b>the same output on two controls</b>, and keys in <b>OEM Adapter</b>
+        mode (Zestek's notes say a press then broadcasts 0x121 on the wheel's bus).</li>
+    </ul>
+    <div class="tip">Car Config compares settings files; it does not see the buses. A frame from a device with no config here (ABS, body
+      modules) shows the isolator route's note as its sender. Confirm a finding with the CANisolator's ID sniffer or frame monitor before
+      changing anything in the car.</div>
+
+    <h2>CANisolator config tool</h2>
+    <p><a href="../canisolator/index.html">canisolator/</a> is a copy of <code>CANIsolator/ConfigTool/index.html</code>, refreshed with
+      <code>node tools/sync-canisolator.js</code>. It needs Chrome or Edge, and the browser allows USB (Web Serial) only on
+      <code>localhost</code> or https: on another computer of the LAN you can review and store settings, but connect to the board from the
+      computer it is plugged into.</p>
+  </div>
+</body>
+</html>

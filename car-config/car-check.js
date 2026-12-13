@@ -1,0 +1,387 @@
+/**
+ * car-config/car-check.js — Joins the configurations of the devices in the car (Zestek wheel, CANisolator, M1 tune, dash LCD) into
+ * one signal map and checks them against each other. Needs can-bits.js; the M1 part needs m1-config/links.js.
+ *
+ *   ccM1(items, index, names)  → M1 model { bus, transmitStandard, signals: [{ firmware, title, signal, bus, id, ext, bits, readers }] }
+ *                                from a parsed tune's items and its m1lBuildIndex index (names: resource name lookup, optional)
+ *   ccAnalyze({ zestek, isolator, m1, dash, sides }) → { sides, sidesInferred, wheel: [rows], frames: [rows], findings: [...] }
+ *     zestek = zcParse(), isolator = icParse(), dash = DASH_MAP; any may be null. sides = { m1, zestek, dash } bus 'A' or 'B' of the
+ *     isolator (optional; inferred from the routes when missing).
+ *   Findings: { level: 'bad' | 'warn' | 'info' | 'ok', title, text, ids: [CAN ids] }
+ *
+ * Bits are compared in DBC numbering (can-bits.js). The M1 numbers "Big Endian" receive bits MSB-first from bit 7 of byte 0 (its
+ * 0x2B2 signals: start 0, 8 bits = byte 0), the same as the Zestek's positions; this is what makes FIRMWARE10 = Zestek output 1.
+ */
+
+// Frames the M1 sends with "CAN.Transmit.Standard" on a bus (M1 General 0x640–0x65A, 0x670), and the package's own frames seen
+// on the car's bus. The tune file does not list the standard data set, so these are fixed here.
+var CC_M1_STANDARD = [0x640, 0x641, 0x642, 0x643, 0x644, 0x645, 0x646, 0x647, 0x648, 0x649, 0x64A, 0x64B, 0x64C, 0x64D, 0x64E,
+    0x64F, 0x650, 0x651, 0x652, 0x653, 0x654, 0x655, 0x656, 0x657, 0x658, 0x659, 0x65A, 0x670];
+var CC_M1_PACKAGE = { 0x661: 'M1 Cruise 0x661 (package data)', 0x6A8: 'package data (not in the tune’s CAN settings)' };
+
+function ccHex(id, ext) { return cbId(id, ext); }
+function ccFrameKey(id, ext) { return (ext ? 'x' : 's') + id; }
+function ccOverlap(a, b) {
+    var k = {};
+    a.forEach(function (x) { k[cbKey(x)] = true; });
+    return b.filter(function (x) { return k[cbKey(x)]; });
+}
+function ccOther(side) { return side === 'A' ? 'B' : 'A'; }
+
+/** The M1's CAN receive signals (FIRMWARE channels) and what in the tune reads each. */
+function ccM1(items, index, names) {
+    function val(name) {
+        for (var i = 0; i < items.length; i++) if (items[i].name === name) return items[i].label !== undefined && items[i].label !== null ? items[i].label : items[i].value;
+        return null;
+    }
+    var signals = [];
+    m1lFirmwareTable(index).forEach(function (row) {
+        row.sources.forEach(function (s) {
+            if (!s.can) return;
+            var c = s.can, len = Number(c.length) || 0;
+            var bits = /little/i.test(c.format || '') ? cbIntel(Number(c.startBit), len) : cbMsbSeq(Number(c.startBit), len);
+            var readers = [];
+            row.targets.forEach(function (t) {
+                var owner = m1lOwnerGroup(t.ref.from), used = t.usedBy, via = null;
+                // A sub-input (Driver.Counter Switch 2.Input 2) is used through its switch.
+                var parent = owner.slice(0, owner.lastIndexOf('.'));
+                if (!used.length && parent.indexOf('.') > 0 && index.groups[parent]) {
+                    var e = m1lEntity(index, 'g:' + parent);
+                    if (e && e.usedBy.length) { used = e.usedBy; via = parent; }
+                }
+                var by = used.map(function (u) { return m1lOwnerGroup(u.from); }).filter(function (g, i, a) { return a.indexOf(g) === i; });
+                readers.push({ group: owner, item: t.ref.from, usedBy: by, via: via });
+            });
+            signals.push({ firmware: row.n, title: row.title, key: row.key, signal: c.signal, message: c.message, bus: c.bus,
+                           id: Number(c.id), ext: c.frame === 'Extended', bits: bits, length: len, format: c.format,
+                           scale: { multiplier: c.multiplier, divisor: c.divisor, adder: c.adder }, readers: readers,
+                           name: names ? names(row.key) : null });
+        });
+    });
+    return { transmitStandard: val('CAN.Transmit.Standard.CAN Bus'), signals: signals };
+}
+
+/** Which side of the isolator each device is on, from the routes of the frames it sends or reads. */
+function ccInferSides(z, iso, m1, dash) {
+    var votes = { m1: { A: 0, B: 0 }, zestek: { A: 0, B: 0 }, dash: { A: 0, B: 0 } };
+    function vote(dev, id, ext, sending) {
+        iso.routes.forEach(function (r) {
+            if (r.ext !== !!ext || id < r.first || id > r.last || r.action !== 'pass' || r.dir === 3) return;
+            var from = r.dir === 1 ? 'A' : 'B';
+            votes[dev][sending ? from : ccOther(from)]++;
+        });
+    }
+    if (m1 && m1.transmitStandard && m1.transmitStandard !== 'Not in Use') CC_M1_STANDARD.forEach(function (id) { vote('m1', id, false, true); });
+    if (z) z.streams.forEach(function (s) { vote('zestek', s.id, s.ext, s.dir === 'send'); });
+    if (dash) {
+        var seen = {};
+        dash.signals.forEach(function (s) { if (!seen[s.id]) { seen[s.id] = true; vote('dash', s.id, false, false); } });
+    }
+    var out = {};
+    Object.keys(votes).forEach(function (d) { out[d] = votes[d].A || votes[d].B ? (votes[d].A >= votes[d].B ? 'A' : 'B') : null; });
+    if (!out.m1) out.m1 = out.zestek ? ccOther(out.zestek) : 'A';
+    if (!out.zestek) out.zestek = ccOther(out.m1);
+    if (!out.dash) out.dash = out.zestek;
+    return out;
+}
+
+function ccAnalyze(opts) {
+    var z = opts.zestek || null, iso = opts.isolator || null, m1 = opts.m1 || null, dash = opts.dash || null;
+    var findings = [], sides, inferred = false;
+    if (iso) {
+        var guess = ccInferSides(z, iso, m1, dash);
+        sides = Object.assign({}, guess, opts.sides || {});
+        inferred = !opts.sides;
+    } else sides = { m1: 'A', zestek: 'A', dash: 'A' };
+    function add(level, title, text, ids) { findings.push({ level: level, title: title, text: text || '', ids: ids || [] }); }
+    var DEV = { m1: 'M1', zestek: 'Zestek wheel', dash: 'Dash LCD' };
+
+    // ---- Who sends each frame, and on which side -------------------------------------------------------------------------
+    var frames = {};
+    function frame(id, ext) {
+        var k = ccFrameKey(id, ext);
+        return frames[k] || (frames[k] = { id: id, ext: !!ext, senders: [], receivers: [], length: null });
+    }
+    if (z) z.streams.forEach(function (s) {
+        var f = frame(s.id, s.ext);
+        if (s.dir === 'send') { f.senders.push({ dev: 'zestek', side: sides.zestek, what: 'Zestek stream ' + (s.index + 1) + ' (' + s.size + ' bytes)' }); f.length = s.size; }
+        else f.receivers.push({ dev: 'zestek', side: sides.zestek, what: 'Zestek input stream ' + (s.index + 1) });
+    });
+    var m1Sends = m1 && m1.transmitStandard && m1.transmitStandard !== 'Not in Use';
+    if (m1Sends) CC_M1_STANDARD.forEach(function (id) { frame(id, false).senders.push({ dev: 'm1', side: sides.m1, what: 'M1 standard data set' }); });
+    if (m1) Object.keys(CC_M1_PACKAGE).forEach(function (id) {
+        frame(+id, false).senders.push({ dev: 'm1', side: sides.m1, what: 'M1 ' + CC_M1_PACKAGE[id], assumed: true });
+    });
+    if (iso) iso.gens.forEach(function (g) {
+        if (g.on) { var f = frame(g.id, g.ext); f.senders.push({ dev: 'isolator', side: g.bus, what: 'CANisolator generated frame “' + g.name + '”' }); f.length = g.len; }
+    });
+    function sendersOf(id, ext) { var f = frames[ccFrameKey(id, ext)]; return f ? f.senders : []; }
+
+    /** How a frame sent on `from` reaches `to`: { ok, how, route, transform } */
+    function path(id, ext, from, to) {
+        if (!iso || from === to) return { ok: true, how: iso ? 'same bus (' + from + ')' : 'same bus' };
+        var d = icDecide(iso, id, ext, from);
+        if (d.generated) return { ok: false, how: 'dropped: the isolator builds its own ' + ccHex(id, ext) + ' on that bus' };
+        var how = (d.route ? 'route ' + d.route.row + (d.route.note ? ' “' + d.route.note + '”' : '') : 'no route (default ' + (d.pass ? 'pass' : 'drop') + ')');
+        return { ok: d.pass, how: (d.pass ? '' : 'blocked: ') + how + ' ' + from + ' → ' + to, route: d.route, transform: d.pass && d.route ? d.route.transform : null };
+    }
+
+    // ---- What reads each bit ------------------------------------------------------------------------------------------------
+    var readers = [];   // { dev, side, id, ext, bits, name, detail, ref }
+    if (m1) m1.signals.forEach(function (s) {
+        var onIsolatorBus = !iso || s.bus === 'CAN Bus 2';
+        readers.push({ dev: 'm1', side: onIsolatorBus ? sides.m1 : null, id: s.id, ext: s.ext, bits: s.bits, name: s.title, ref: s,
+                       detail: s.readers.length ? s.readers.map(function (r) { return r.group + (r.usedBy.length ? ' → ' + (r.via ? '(via ' + r.via + ') ' : '') + r.usedBy.join(', ') : ''); }).join('; ')
+                                                : 'not used by anything in the tune' });
+        frame(s.id, s.ext).receivers.push({ dev: 'm1', side: sides.m1, what: s.title + ' (' + s.signal.replace('CAN.Receive.Custom.', '') + ')' });
+    });
+    if (dash) dash.signals.forEach(function (s) {
+        readers.push({ dev: 'dash', side: sides.dash, id: s.id, ext: false, bits: s.bits, name: s.name, detail: s.note || '' });
+        frame(s.id, false).receivers.push({ dev: 'dash', side: sides.dash, what: s.name });
+    });
+    if (z) z.inputs.forEach(function (f) {
+        readers.push({ dev: 'zestek', side: sides.zestek, id: f.id, ext: f.ext, bits: f.bits, name: f.name, detail: 'wheel input ' + (f.index + 1) });
+    });
+
+    /** Transform copy steps on the way from `from` to `to` that copy bits of frame (id, ext) into another frame. */
+    function copiesOf(id, ext, bits) {
+        var out = [];
+        if (!iso) return out;
+        iso.routes.forEach(function (r) {
+            if (!r.transform || r.action !== 'pass') return;
+            r.transform.ops.forEach(function (op) {
+                if (op.kind !== 4 || !op.src || op.src.fromThisFrame || op.src.id !== id || op.src.ext !== !!ext) return;
+                var hit = ccOverlap(op.src.bits, bits);
+                if (!hit.length) return;
+                // Bit i of the source lands on bit i of the destination field.
+                var map = hit.map(function (b) {
+                    var i = op.src.bits.findIndex(function (x) { return cbKey(x) === cbKey(b); });
+                    return op.dst.bits[i];
+                }).filter(Boolean);
+                out.push({ route: r, op: op, srcBus: op.src.bus, dstFirst: r.first, dstExt: r.ext, dstBits: map,
+                           toSide: r.dir === 1 ? 'B' : r.dir === 2 ? 'A' : null });
+            });
+        });
+        return out;
+    }
+
+    /** Readers of bits of a frame sent by a device on `side`, directly or through isolator copies. */
+    function consumersOf(id, ext, bits, side, selfDev) {
+        var out = [];
+        readers.forEach(function (rd) {
+            if (rd.dev === selfDev || rd.id !== id || rd.ext !== !!ext || rd.side === null) return;
+            var hit = ccOverlap(rd.bits, bits);
+            if (!hit.length) return;
+            out.push({ reader: rd, path: path(id, ext, side, rd.side), bits: hit });
+        });
+        copiesOf(id, ext, bits).forEach(function (cp) {
+            var reached = 0;
+            readers.forEach(function (rd) {
+                if (rd.id !== cp.dstFirst || rd.ext !== cp.dstExt || rd.side !== cp.toSide) return;
+                var hit = ccOverlap(rd.bits, cp.dstBits);
+                if (!hit.length) return;
+                reached++;
+                out.push({ reader: rd, path: { ok: true, how: 'copied by transform “' + cp.route.transform.name + '” into ' + ccHex(cp.dstFirst, cp.dstExt) +
+                           ' ' + cbRange(cp.dstBits) + ' (route ' + cp.route.row + ')' }, bits: hit, viaCopy: cp });
+            });
+            if (!reached) out.push({ reader: null, viaCopy: cp, path: { ok: false, how: 'copied by transform “' + cp.route.transform.name + '” into ' +
+                ccHex(cp.dstFirst, cp.dstExt) + ' ' + cbRange(cp.dstBits) + ', which nothing reads' } });
+        });
+        return out;
+    }
+
+    // ---- Wheel: every control and what it reaches --------------------------------------------------------------------------
+    var wheel = [];
+    if (z) {
+        var bound = {};
+        z.controls.forEach(function (ctl) {
+            ctl.functions.forEach(function (fn) {
+                var key = fn.key, row = { control: ctl, slot: fn.slot, key: key, output: null, consumers: [], level: 'ok', note: '' };
+                if (key.kind === 'open-can' && key.output) {
+                    var o = key.output;
+                    bound[o.index] = (bound[o.index] || []).concat([ctl.label + (fn.slot ? ' ' + fn.slot.toLowerCase() : '')]);
+                    row.output = o;
+                    row.consumers = consumersOf(o.id, o.ext, o.bits, sides.zestek, 'zestek');
+                    var real = row.consumers.filter(function (c) { return c.reader && c.path.ok; });
+                    if (!real.length) {
+                        row.level = 'warn';
+                        if (row.consumers.length) row.note = row.consumers.map(function (c) { return c.path.how; }).join('; ');
+                        else {
+                            var same = readers.filter(function (rd) { return rd.id === o.id && rd.ext === o.ext && rd.dev !== 'zestek'; });
+                            row.note = 'no device with a config here reads ' + ccHex(o.id, o.ext) + ' ' + cbRange(o.bits) +
+                                (same.length ? ' (' + DEV[same[0].dev] + ' reads ' + same.map(function (x) { return cbRange(x.bits); }).filter(function (t, i, a) { return a.indexOf(t) === i; }).join(', ') + ')' : '');
+                        }
+                    } else if (real.every(function (c) { return c.reader.dev === 'm1' && !c.reader.ref.readers.length; })) {
+                        row.level = 'info';
+                        row.note = 'reaches the M1, but nothing in the tune uses ' + real.map(function (c) { return c.reader.name; }).join(', ');
+                    } else if (real.every(function (c) { return c.reader.dev === 'm1' && c.reader.ref.readers.every(function (r) { return !r.usedBy.length; }); })) {
+                        row.level = 'info';
+                        row.note = 'reaches ' + real.map(function (c) { return c.reader.ref.readers.map(function (r) { return r.group; }).join(', '); }).join(', ') +
+                            ', but no function in the tune uses ' + (real.length === 1 && real[0].reader.ref.readers.length === 1 ? 'it' : 'them');
+                    }
+                } else if (key.kind === 'open-can') { row.level = 'none'; row.note = 'not assigned'; }
+                else if (key.kind === 'hub') { row.level = 'none'; row.note = 'controls the wheel itself'; }
+                else { row.level = 'none'; row.note = key.typeName + ' mode'; }
+                wheel.push(row);
+            });
+        });
+
+        z.outputs.forEach(function (o) {
+            if (o.integer || bound[o.index]) return;
+            add('info', 'Zestek output “' + o.name + '” is on no button', 'It is defined on ' + ccHex(o.id, o.ext) + ' ' + cbRange(o.bits) + ' but no key sends it.', [o.id]);
+        });
+        Object.keys(bound).forEach(function (i) {
+            if (bound[i].length > 1) {
+                add('info', '“' + z.outputs.filter(function (o) { return o.index === +i && !o.integer; })[0].name + '” is on ' + bound[i].length + ' controls',
+                    bound[i].join(', ') + '. Either one switches the same bit.');
+            }
+        });
+        var oem = z.keys.filter(function (k) { return k.kind === 'other' && k.deviceType === 0 && k.functionIndex >= 1 && k.functionIndex <= 30; });
+        if (oem.length) {
+            add('info', oem.length + ' wheel key' + (oem.length === 1 ? ' is' : 's are') + ' in OEM Adapter mode',
+                'Keys ' + oem.map(function (k) { return k.key + 1; }).join(', ') + ' (' + oem.map(function (k) { return ccControlName(z, k.key); }).join(', ') +
+                ') are set to OEM Adapter, not Open CAN. Zestek’s protocol notes say a press in that mode broadcasts 0x121 (and its adapter frames) ' +
+                'on the wheel’s bus. Set them to Open CAN “None” if they should do nothing.');
+        }
+        z.warnings.forEach(function (w) { add('warn', 'Zestek file', w); });
+
+        // Frames the wheel reads (button LEDs, knob lights) must reach it.
+        z.streams.filter(function (s) { return s.dir === 'receive'; }).forEach(function (s) {
+            var snd = sendersOf(s.id, s.ext);
+            if (!snd.length) { add('warn', 'Zestek reads ' + ccHex(s.id, s.ext) + ', which no known device sends', 'Input stream ' + (s.index + 1) + '.', [s.id]); return; }
+            var p = path(s.id, s.ext, snd[0].side, sides.zestek);
+            if (!p.ok) add('bad', 'Zestek input ' + ccHex(s.id, s.ext) + ' does not reach the wheel', snd[0].what + ' on bus ' + snd[0].side + '; ' + p.how + '.', [s.id]);
+        });
+    }
+
+    // ---- M1 receive signals: who sends their bits ------------------------------------------------------------------------
+    if (m1) {
+        m1.signals.forEach(function (s) {
+            if (iso && s.bus !== 'CAN Bus 2') return;
+            var snd = sendersOf(s.id, s.ext).filter(function (x) { return x.dev !== 'm1'; });
+            var routeNote = '';
+            if (iso) {
+                // Which route brings it to the M1 from the other side.
+                var p = path(s.id, s.ext, ccOther(sides.m1), sides.m1);
+                routeNote = p.how;
+                if (!snd.length && !p.ok) {
+                    add('bad', s.title + ' reads ' + ccHex(s.id, s.ext) + ', but the isolator blocks it', s.signal + ' · ' + p.how + '.', [s.id]);
+                    return;
+                }
+                if (p.ok && p.transform) {
+                    var written = [];
+                    p.transform.ops.forEach(function (op) { if (op.dst) written = written.concat(op.dst.bits); });
+                    var fromCopy = ccOverlap(s.bits, written);
+                    if (fromCopy.length) return;   // reported with the transform
+                }
+            }
+            var z0 = snd.filter(function (x) { return x.dev === 'zestek'; })[0];
+            if (z0 && z) {
+                var sent = [];
+                z.outputs.forEach(function (o) { if (o.id === s.id && o.ext === s.ext) sent = sent.concat(o.bits); });
+                var hit = ccOverlap(s.bits, sent);
+                if (!hit.length) add('warn', s.title + ' reads bits the wheel does not send', ccHex(s.id) + ' ' + cbRange(s.bits) + ' (' + s.signal + ').', [s.id]);
+            }
+        });
+    }
+
+    // ---- Isolator transforms: copy steps -----------------------------------------------------------------------------------
+    if (iso) {
+        iso.routes.forEach(function (r) {
+            if (!r.transform || r.action !== 'pass') return;
+            r.transform.ops.forEach(function (op, k) {
+                if (op.kind !== 4 || !op.src || op.src.fromThisFrame) return;
+                var name = 'Transform “' + r.transform.name + '” step ' + (k + 1);
+                var srcLen = null, snd = sendersOf(op.src.id, op.src.ext);
+                snd.forEach(function (x) { var f = frames[ccFrameKey(op.src.id, op.src.ext)]; if (f && f.length) srcLen = f.length; });
+                var beyond = srcLen === null ? [] : op.src.bits.filter(function (b) { return b.byte >= srcLen; });
+                if (beyond.length) {
+                    add('bad', name + ' copies bytes ' + ccHex(op.src.id, op.src.ext) + ' does not have',
+                        'It copies ' + ccHex(op.src.id, op.src.ext) + ' ' + cbRange(op.src.bits) + ' into ' + ccHex(r.first, r.ext) + ' ' + cbRange(op.dst.bits) +
+                        ', but the frame ' + snd.map(function (x) { return x.what.replace(/ \(\d+ bytes?\)$/, ''); }).join(', ') + ' sends is only ' + srcLen + ' byte' + (srcLen === 1 ? '' : 's') +
+                        ' long, so the step always writes 0 (“released”).', [op.src.id, r.first]);
+                }
+                var toSide = r.dir === 1 ? 'B' : r.dir === 2 ? 'A' : null;
+                var read = readers.filter(function (rd) { return rd.id === r.first && rd.ext === r.ext && rd.side === toSide && ccOverlap(rd.bits, op.dst.bits).length; });
+                if (!read.length) {
+                    var others = readers.filter(function (rd) { return rd.id === r.first && rd.ext === r.ext && rd.side === toSide; });
+                    add('warn', name + ': nothing reads the bits it writes',
+                        ccHex(r.first, r.ext) + ' ' + cbRange(op.dst.bits) + ' on bus ' + toSide + ' is not read by ' +
+                        (others.length ? 'the ' + DEV[others[0].dev] + ' (it reads ' + others.map(function (o) { return o.name + ' ' + cbRange(o.bits); }).join(', ') + ')' : 'any device with a config here') + '.',
+                        [r.first]);
+                }
+            });
+        });
+        // The whitelist should face the M1: unrouted frames from the other side should be dropped.
+        var toM1 = sides.m1 === 'A' ? 'BA' : 'AB', fromOther = ccOther(sides.m1);
+        if (m1 && iso.defaults[toM1] === 'pass') {
+            add('warn', 'Unrouted frames from bus ' + fromOther + ' all pass to the M1',
+                'The M1 is on bus ' + sides.m1 + ', but the isolator\'s default for ' + fromOther + ' → ' + sides.m1 + ' is pass (and ' +
+                sides.m1 + ' → ' + fromOther + ' is ' + iso.defaults[toM1 === 'BA' ? 'AB' : 'BA'] + '). Every chassis frame without a route reaches the M1\'s CAN bus, ' +
+                'which is what the isolator is meant to stop (receive overruns on the M1). Either set ' + fromOther + ' → ' + sides.m1 +
+                ' to Drop under Bus settings (after adding routes for everything the M1 reads), or swap the buses so the M1 is on bus B.');
+        }
+        if (iso.legacyButtons) add('info', 'Isolator settings still use the old Buttons map', 'Transforms → Convert to a transform in the CANisolator config tool replaces it.');
+        iso.warnings.forEach(function (w) { add('warn', 'CANisolator settings', w); });
+    }
+
+    // ---- Dash: every frame it reads must reach it --------------------------------------------------------------------------
+    if (dash) {
+        var done = {};
+        dash.signals.forEach(function (s) {
+            if (done[s.id]) return;
+            done[s.id] = true;
+            var snd = sendersOf(s.id, false);
+            if (!snd.length) { add('warn', 'The dash reads ' + ccHex(s.id) + ', which no known device sends', dash.signals.filter(function (x) { return x.id === s.id; }).map(function (x) { return x.name; }).join(', ') + '.', [s.id]); return; }
+            var p = path(s.id, false, snd[0].side, sides.dash);
+            if (!p.ok) add('bad', 'Dash: ' + ccHex(s.id) + ' does not reach it', snd[0].what + ' on bus ' + snd[0].side + '; ' + p.how + '.', [s.id]);
+        });
+        if (z) {
+            dash.signals.filter(function (s) { return s.id === 0x17C; }).forEach(function (s) {
+                var hit = z.outputs.filter(function (o) { return o.id === 0x17C && ccOverlap(o.bits, s.bits).length; });
+                if (!hit.length) add('warn', 'Dash “' + s.name + '” has no wheel button', '0x17C ' + cbRange(s.bits) + ' is not sent by the wheel.', [0x17C]);
+            });
+        }
+    }
+
+    // ---- Frame table --------------------------------------------------------------------------------------------------------
+    var frameRows = Object.keys(frames).map(function (k) { return frames[k]; }).filter(function (f) { return f.senders.length && f.receivers.length || f.senders.some(function (x) { return x.dev !== 'm1'; }) || f.receivers.length; })
+        .map(function (f) {
+            var snd = f.senders[0] || null;
+            var route = null;
+            if (iso) {
+                // No known sender: it comes from the other side of the first reader (ABS, body modules…).
+                var from = snd ? snd.side : f.receivers.length ? ccOther(f.receivers[0].side) : null;
+                // Every device on the sender's bus: the isolator never sees it on the way.
+                var sameBus = from && f.receivers.length && f.receivers.every(function (x) { return x.side === from; });
+                var d = from && !sameBus ? icDecide(iso, f.id, f.ext, from) : null;
+                route = sameBus ? { sameBus: from } : d ? { pass: d.pass, row: d.route, from: from } : null;
+            }
+            return { id: f.id, ext: f.ext, senders: f.senders, receivers: f.receivers, route: route };
+        }).sort(function (a, b) { return a.id - b.id; });
+    if (iso) {
+        iso.routes.forEach(function (r) {
+            var hit = frameRows.some(function (f) { return f.id >= r.first && f.id <= r.last && f.ext === r.ext; });
+            if (!hit && r.action === 'pass') frameRows.push({ id: r.first, ext: r.ext, senders: [], receivers: [], route: { pass: true, row: r, from: r.dir === 1 ? 'A' : r.dir === 2 ? 'B' : null }, routeOnly: true });
+        });
+        frameRows.sort(function (a, b) { return a.id - b.id; });
+    }
+
+    var order = { bad: 0, warn: 1, info: 2, ok: 3 };
+    findings.sort(function (a, b) { return order[a.level] - order[b.level]; });
+    return { sides: sides, sidesInferred: inferred, wheel: wheel, frames: frameRows, findings: findings };
+}
+
+function ccControlName(z, key) {
+    for (var i = 0; i < z.controls.length; i++) {
+        var c = z.controls[i];
+        for (var j = 0; j < c.functions.length; j++) {
+            if (c.functions[j].key.key === key) return c.label + (c.functions[j].slot ? ' ' + c.functions[j].slot.toLowerCase() : '');
+        }
+    }
+    return 'key ' + (key + 1);
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { ccAnalyze: ccAnalyze, ccM1: ccM1, ccInferSides: ccInferSides, ccControlName: ccControlName };
+}

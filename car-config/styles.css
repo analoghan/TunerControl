@@ -1,0 +1,59 @@
+.app-container { max-width: 1500px; }
+.btn { display: inline-block; padding: 6px 14px; font-size: 0.85rem; font-weight: 600; color: #fff; background: #E31837; border: 1px solid #E31837; border-radius: 4px; cursor: pointer; font-family: inherit; line-height: 1.4; text-decoration: none; }
+.btn:hover:not(:disabled) { background: #ff2d4a; }
+.btn-secondary { background: #222; }
+.btn-secondary:hover:not(:disabled) { background: #333; }
+.btn-small { padding: 2px 10px; font-size: 0.75rem; font-weight: 500; }
+.btn-danger { background: #222; border-color: #555; color: #ccc; }
+.btn-danger:hover:not(:disabled) { background: rgba(244,67,54,0.2); border-color: #f44336; color: #f44336; }
+.cc-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
+.cc-sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+.cc-source h3 { font-size: 0.9rem; margin: 0 0 6px; color: #ddd; }
+.cc-source select { width: 100%; max-width: 100%; }
+.cc-file { display: block; font-size: 0.8rem; color: #999; margin-top: 6px; }
+.cc-file input { font-size: 0.75rem; max-width: 100%; }
+.cc-check { font-size: 0.85rem; }
+.cc-sides { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; font-size: 0.85rem; }
+
+.cc-wheel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.cc-file-btn input { display: none; }
+#wheel-edit[aria-pressed="true"] { border-color: #E31837; color: #fff; }
+
+/* Wheel figure: picture in the middle, label columns on both sides, SVG leader lines over everything. */
+.cc-wheel { position: relative; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(360px, 2.4fr) minmax(220px, 1fr); gap: 12px; align-items: stretch; }
+.cc-col { display: flex; flex-direction: column; justify-content: space-around; gap: 6px; position: relative; z-index: 2; }
+.cc-stage { position: relative; align-self: center; }
+.cc-stage img, .cc-stage svg.cc-placeholder { display: block; width: 100%; height: auto; border-radius: 6px; }
+.cc-lines { position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: visible; }
+.cc-lines path { fill: none; stroke: #777; stroke-width: 1; }
+.cc-lines path.hot { stroke: #E31837; stroke-width: 1.6; }
+.cc-marker { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; border: 2px solid #fff; background: #E31837;
+  box-shadow: 0 0 0 2px rgba(0,0,0,.6); cursor: pointer; z-index: 3; padding: 0; }
+.cc-marker.none { background: #555; } .cc-marker.warn { background: #ff9800; } .cc-marker.info { background: #2196f3; } .cc-marker.ok { background: #4caf50; }
+.cc-marker.hot { transform: scale(1.35); }
+.cc-wheel.editing .cc-marker { cursor: grab; outline: 2px dashed #E31837; outline-offset: 3px; }
+.cc-label { background: #161616; text-align: left; border: 1px solid #2c2c2c; border-radius: 6px; padding: 5px 8px; font-size: 0.78rem; line-height: 1.35; cursor: pointer; }
+.cc-label:hover, .cc-label.hot { border-color: #E31837; }
+.cc-label .cc-name { font-weight: 600; color: #ddd; font-size: 0.8rem; }
+.cc-label .cc-fn { color: #bbb; }
+.cc-label .cc-fn .cc-m1 { color: #8ab4f8; }
+.cc-label .cc-fn.none { color: #666; }
+.cc-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 5px 1px 0; vertical-align: middle; background: #555; }
+.cc-dot.ok { background: #4caf50; } .cc-dot.warn { background: #ff9800; } .cc-dot.info { background: #2196f3; } .cc-dot.bad { background: #f44336; }
+
+.cc-detail { margin: 14px 0; padding: 10px 14px; background: #121212; border: 1px solid #2c2c2c; border-left: 3px solid #E31837; border-radius: 6px; }
+.cc-detail h3 { margin: 0 0 6px; font-size: 1rem; }
+.cc-detail .cc-caption { font-size: 0.8rem; color: #999; }
+.cc-table { font-size: 0.8rem; }
+.cc-table td { vertical-align: top; }
+.cc-table td.mono, .cc-table .mono { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; }
+.cc-table .muted, .cc-detail .muted { color: #777; }
+.cc-table .bad { color: #f44336; } .cc-table .warn { color: #ff9800; }
+.cc-path { color: #999; font-size: 0.75rem; }
+.link-btn { background: none; border: 0; padding: 0; color: #8ab4f8; cursor: pointer; font: inherit; text-decoration: underline dotted; }
+a.cc-follow { color: #8ab4f8; }
+
+@media (max-width: 900px) {
+  .cc-wheel { grid-template-columns: 1fr; }
+  .cc-lines { display: none; }
+}

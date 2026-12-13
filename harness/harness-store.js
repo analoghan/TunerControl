@@ -8,20 +8,21 @@
  *   revisions : { harnessId, revision, saved, note, data }   key [harnessId, revision]
  *   images    : { id, mime, data: Blob }   connector/splice pictures, id = hash of the bytes
  *   systems   : { id, name, updated, harnesses: [ids], manual: [links], rejected: [links] }
+ *   devices   : { id, kind, name, fileName, saved, imported, note, data }   other devices' config files (car-config/device-store.js)
  * Tunes for the tune comparison come from the M1 Config Viewer's storage (tune-db.js / tune-api.js).
  */
 
 var HS_DB_NAME = 'tunercontrol-harness';
 var hsBackend = 'memory';          // 'server' | 'browser' | 'memory'
 var hsDbPromise = null;
-var hsMemory = { harnesses: {}, revisions: {}, images: {}, systems: {} };
+var hsMemory = { harnesses: {}, revisions: {}, images: {}, systems: {}, devices: {} };
 var hsImageUrls = {};              // image id → object URL (cached for the page's lifetime)
 
 function hsOpenDb() {
     if (hsDbPromise) return hsDbPromise;
     hsDbPromise = new Promise(function (resolve, reject) {
         if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB is not available')); return; }
-        var req = indexedDB.open(HS_DB_NAME, 3);
+        var req = indexedDB.open(HS_DB_NAME, 4);
         req.onupgradeneeded = function () {
             var db = req.result;
             if (!db.objectStoreNames.contains('harnesses')) db.createObjectStore('harnesses', { keyPath: 'id' });
@@ -30,6 +31,7 @@ function hsOpenDb() {
             }
             if (!db.objectStoreNames.contains('images')) db.createObjectStore('images', { keyPath: 'id' });
             if (!db.objectStoreNames.contains('systems')) db.createObjectStore('systems', { keyPath: 'id' });
+            if (!db.objectStoreNames.contains('devices')) db.createObjectStore('devices', { keyPath: 'id' });
         };
         req.onsuccess = function () { resolve(req.result); };
         req.onerror = function () { reject(req.error || new Error('Could not open the harness database')); };

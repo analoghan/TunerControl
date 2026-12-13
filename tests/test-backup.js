@@ -23,8 +23,9 @@ describe('Backup — format helpers', function () {
     var c = {};
     bkContents({ packages: [{}, {}], packageFiles: [{}], resourceNames: { 'M142|x': 'AT4', 'label|g:Fuel': 'Fuel', 'label|r:at1': 'IAT' },
       runs: [{}], harnesses: [{ revisions: [{}, {}, {}] }, { revisions: [{}] }], harnessSystems: [{ canNetworks: [{}, {}] }],
-      harnessImages: [{}], settings: { a: '1' } }).forEach(function (x) { c[x[0]] = x[1]; });
+      harnessImages: [{}], deviceConfigs: [{}, {}], settings: { a: '1' } }).forEach(function (x) { c[x[0]] = x[1]; });
     assert.deepEqual([c['Tunes'], c['Original .m1pkg files'], c['Resource names'], c['Labels'], c['Tuning history runs'], c['Harnesses'],
-      c['Harness revisions'], c['Harness systems'], c['CAN networks'], c['Harness pictures'], c['Page settings']], [2, 1, 1, 2, 1, 2, 4, 1, 2, 1, 1]);
+      c['Harness revisions'], c['Harness systems'], c['CAN networks'], c['Harness pictures'], c['Device configs (Zestek, CANisolator)'], c['Page settings']],
+      [2, 1, 1, 2, 1, 2, 4, 1, 2, 1, 2, 1]);
   });
 });
