@@ -5,7 +5,8 @@
  *   cpPlan({ zestek, isolator, m1, sides }, want) → { spare, options }
  *     zestek = zcParse(), isolator = icParse() or null, m1 = ccM1() (with messages and freeFirmware), sides = ccAnalyze().sides
  *     spare   = { messages: [{ n, id, format, free }], firmware: [n], outputs: n free Zestek output slots, streams: [{ id, size, free }] }
- *     options = [{ kind: 'direct' | 'copy', title, capacity, rows: [...], zestek: [steps], isolator: [steps], m1: [steps], cautions: [] }]
+ *     options = [{ kind: 'direct' | 'copy', title, capacity, rows: [...], zestek: [steps], isolator: [steps], m1: [steps], cautions: [],
+ *                  edit (copy only: the isolator changes as data, for isolator-edit.js) }]
  *
  * Each button needs its own 1-bit M1 receive signal and FIRMWARE channel (a switch input reads one resource), a Zestek output and a
  * free bit in a frame the wheel sends. Two ways in:
@@ -157,6 +158,10 @@ function cpPlan(opts, want) {
             steps.push(stepText);
             if (remove.length) opt.isolator.push('Transform “' + xf.name + '”: delete step' + (remove.length > 1 ? 's ' : ' ') + remove.join(', ') + ' (copies from ' + ccHex(src.id, src.ext) + ' replaced by this one).');
             opt.isolator.push((xf ? 'Transform “' + xf.name + '”: add ' : 'In the new transform: ') + steps.join(' Then ') );
+            // The same changes for isolator-edit.js (ieApplyPlan), which writes them into a copy of the settings file.
+            opt.edit = { id: m.id, ext: !!m.ext, fromSide: ccOther(sides.m1), routeRow: route ? route.row : null, routePasses: !!(route && d.pass),
+                         transformIndex: xf ? xf.index : null, remove: remove.slice(), setLen: lenOk ? null : Math.max(8, dstByte + 1),
+                         srcBus: sides.zestek, srcId: src.id, srcExt: !!src.ext, srcByte: srcByte, dstByte: dstByte, staleMs: 250, flags: CP_FLAGS_BUTTONS };
             opt.m1.push('CAN Receive Custom Message ' + m.n + ': the signals below, length 1, multiplier 1, divisor 1, adder 0, Unsigned Integer.');
             var sender = route && route.note ? 'the sender of ' + ccHex(m.id, m.ext) + ' (“' + route.note + '”)' : 'its sender';
             opt.cautions.push('Check that ' + sender + ' does not use ' + ccHex(m.id, m.ext) + ' B' + dstByte + ': watch it in the CANisolator’s ID sniffer before relying on it.');

@@ -106,6 +106,32 @@
       <div id="wheel-log-result"></div>
     </section>
 
+    <section class="report-block" id="live-section" hidden>
+      <h2>Live: check the car</h2>
+      <p class="section-desc">Through the CANisolator config tool, open in this browser and connected to the board (USB, or Bluetooth to watch).
+        Open it in its own window: a background tab is slowed down and the board stops the sniffer when the page stops asking.
+        Over USB the browser allows this only on localhost or https.</p>
+      <p><button class="btn btn-small btn-secondary" id="live-open">Open the config tool</button> <span id="live-status" class="cc-live-status"></span></p>
+      <p id="live-board"></p>
+      <h3>Buses</h3>
+      <p class="hint">Every frame the settings name, against what the isolator receives: is it there, on the right bus, long enough, at the
+        right rate? Starts the config tool's ID sniffer.</p>
+      <p><button class="btn btn-small" id="live-sniff">Check the buses</button></p>
+      <div id="live-result"></div>
+      <h3>Button test</h3>
+      <p class="hint">Press each button: the wheel's frame and the frame the isolator sends to the M1 are both watched (the config tool's frame
+        monitor), so a press that never reaches the M1 shows here. The tool's own monitor filters come back when the test stops.</p>
+      <p><button class="btn btn-small" id="bt-start">Start the button test</button> <button class="btn btn-small btn-secondary" id="bt-reset" hidden>Clear</button></p>
+      <div id="bt-result"></div>
+    </section>
+
+    <section class="report-block" id="harness-section" hidden>
+      <h2>Harness</h2>
+      <p class="section-desc">The CAN network drawn in the <a href="../harness/index.html">Harness Builder</a> against these settings: which
+        side of the isolator each device is wired to, the speeds, and the terminators.</p>
+      <div id="harness-result"></div>
+    </section>
+
     <section class="report-block" id="frames-section" hidden>
       <h2>CAN frames</h2>
       <p class="section-desc">Every frame one of these devices sends or reads, who is on which side of the CANisolator, and what the
@@ -150,5 +176,12 @@
   <script src="car-names.js"></script>
   <script src="dbc-export.js"></script>
   <script src="app.js"></script>
+  <script src="../harness/harness-can.js"></script>
+  <script src="isolator-edit.js"></script>
+  <script src="live-link.js"></script>
+  <script src="live-check.js"></script>
+  <script src="button-test.js"></script>
+  <script src="harness-check.js"></script>
+  <script src="live-ui.js"></script>
 </body>
 </html>

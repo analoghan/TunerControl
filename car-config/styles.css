@@ -82,3 +82,18 @@ a.cc-follow, .hint a { color: #8ab4f8; }
 .cc-diff-added td:first-child { border-left: 3px solid #4caf50; }
 .cc-diff-removed td:first-child { border-left: 3px solid #f44336; }
 .cc-diff-changed td:first-child { border-left: 3px solid #ff9800; }
+
+/* Live check, button test, harness */
+.cc-live-status { margin-left: 8px; font-size: 13px; }
+.cc-live-status.ok, td.ok, #live-board .ok { color: #81c995; }
+.cc-live-status.warn, td.warn, #live-board .warn { color: #fdd663; }
+.cc-live-status.bad, td.bad { color: #f28b82; }
+tr.cc-bad td:first-child { box-shadow: inset 3px 0 0 #f28b82; }
+tr.cc-warn td:first-child { box-shadow: inset 3px 0 0 #fdd663; }
+tr.cc-ok td:first-child { box-shadow: inset 3px 0 0 #81c995; }
+tr.cc-info td:first-child { box-shadow: inset 3px 0 0 #8ab4f8; }
+.cc-others { margin-top: 10px; }
+.cc-others summary { cursor: pointer; color: #9aa0a6; font-size: 13px; }
+#live-section h3 { margin: 18px 0 4px; font-size: 15px; }
+.cc-made { color: #81c995; }
+.section-desc a { color: #8ab4f8; }

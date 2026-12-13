@@ -121,6 +121,7 @@ function analyze() {
     renderPlan();
     renderWheelLog();
     renderFrames();
+    if (typeof renderLive === 'function') renderLive();
 }
 
 // =========================================================================
@@ -177,6 +178,7 @@ function renderPlan() {
         ' · FIRMWARE ' + (sp.firmware.length ? sp.firmware.join(', ') : 'none') + ' · ' + sp.outputs + ' Zestek outputs';
     var usable = plan.options.filter(function (o) { return o.capacity; }), full = plan.options.filter(function (o) { return !o.capacity; });
     var html = usable.length ? '' : '<p class="muted">No way in with the current settings: every receive message that can carry wheel bits is full.</p>';
+    state.planOptions = usable;
     html += usable.map(function (o, i) {
         var short = o.capacity < want;
         return '<div class="cc-plan"><h3>' + (i === 0 ? 'Best: ' : 'Or: ') + esc(o.title) + '</h3>' +
@@ -191,7 +193,9 @@ function renderPlan() {
             '<ol class="cc-steps">' + o.zestek.map(function (t) { return '<li><b>Zestek Workstation:</b> ' + esc(t) + '</li>'; }).join('') +
             o.isolator.map(function (t) { return '<li><b>CANisolator:</b> ' + esc(t) + '</li>'; }).join('') +
             o.m1.map(function (t) { return '<li><b>M1 Tune:</b> ' + esc(t) + ' Then use each Firmware channel as the switch’s input resource.</li>'; }).join('') + '</ol>' +
-            (o.cautions.length ? '<ul class="cc-cautions">' + o.cautions.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+            (o.cautions.length ? '<ul class="cc-cautions">' + o.cautions.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : '') +
+            (o.edit && state.isolator ? '<p><button class="btn btn-small btn-secondary" data-apply-plan="' + i + '">Write the CANisolator changes into a copy of the settings</button> ' +
+                '<span class="hint">Stored next to the original and chosen above, so the checks show what’s left; the Zestek and M1 Tune steps stay yours.</span></p>' : '') + '</div>';
     }).join('');
     if (full.length) html += '<p class="hint">No room: ' + full.map(function (o) { return esc(o.title.replace(/:.*| reads.*/, '')) + ' (' + esc(o.full) + ')'; }).join('; ') + '.</p>';
     $('plan').innerHTML = html;
@@ -242,10 +246,11 @@ function renderFindings() {
         $('findings').innerHTML = '<div class="lh-finding ok"><div class="lh-title"><span class="lh-sev">OK</span>No problems found between the chosen configurations.</div></div>';
         return;
     }
-    $('findings').innerHTML = f.map(function (x) {
+    $('findings').innerHTML = f.map(function (x, i) {
         var s = SEV[x.level];
         return '<div class="lh-finding ' + s[0] + '"><div class="lh-title"><span class="lh-sev">' + s[1] + '</span>' + esc(x.title) + '</div>' +
-            (x.text ? '<div class="lh-detail">' + esc(x.text) + '</div>' : '') + '</div>';
+            (x.text ? '<div class="lh-detail">' + esc(x.text) + '</div>' : '') +
+            (x.fix && state.isolator ? '<div class="lh-detail"><button class="btn btn-small btn-secondary" data-fix="' + i + '">' + esc(x.fix.text) + ' in a copy of the settings</button></div>' : '') + '</div>';
     }).join('');
 }
 

@@ -5,7 +5,11 @@
  *   - More… → "Save to TunerControl": stores the settings being edited, in the config tool's export format, as a device config
  *     (car-config/device-store.js), so Car Config can check them against the wheel, the tune and the dash
  *   - "From TunerControl…" in the header: loads a stored settings file for review, like Import (works offline too)
- * Uses the config tool's own globals (state, sigStore, importFile, toast, closeMenu, h) — loaded after its script.
+ *   - Live link to Car Config (same browser, BroadcastChannel 'tunercontrol-canisolator'): this page passes on the board's status and
+ *     settings, the ID sniffer's table and frame-monitor frames, and starts or stops the sniffer and monitor when Car Config asks
+ *     (its bus check and button test). Messages are listed at LL_* in car-config/live-link.js.
+ * Uses the config tool's own globals (state, sigStore, importFile, toast, closeMenu, h; cmd, applySniff, sniffNow, recPush, monApply,
+ * monStop, renderTab for the live link) — loaded after its script. applySniff and recPush are wrapped, not changed.
  */
 (function () {
     'use strict';
@@ -83,4 +87,101 @@
             dlg.showModal();
         }).catch(function (e) { toast('TunerControl storage is not available: ' + e.message, true); });
     });
+})();
+
+// ---- Live link to Car Config ------------------------------------------------------------------------------------------------
+(function () {
+    'use strict';
+    if (typeof BroadcastChannel !== 'function') return;
+    var chan = new BroadcastChannel('tunercontrol-canisolator');
+    var heard = 0;                 // last message from a Car Config page
+    var sniffFor = false;          // Car Config asked for the sniffer
+    var sniffWeStarted = false;
+    var monFor = null;             // { filters, previous } while Car Config uses the frame monitor
+    function listening() { return Date.now() - heard < 8000; }
+    function post(m) { try { chan.postMessage(m); } catch (e) { /* page closing */ } }
+    function status() {
+        return { t: 'status', connected: !!state.connected, firmware: state.hello ? state.hello.ver : null, secure: !!window.isSecureContext,
+                 sniffOn: !!state.sniffOn, monOn: !!state.monOn, monForUs: !!monFor, recording: !!(state.rec && state.rec.on),
+                 // The board's settings once read (no unsent edits), so Car Config can tell whether it checks what the board runs.
+                 settings: state.connected && state.edit && !state.editDirty ? state.edit : null, dirty: !!state.editDirty,
+                 signals: typeof sigStore !== 'undefined' ? sigStore : null };
+    }
+    function sniffTable() {
+        var now = Date.now();
+        return [0, 1].map(function (b) {
+            return Array.from(state.sniff[b].values()).map(function (e) {
+                return { id: e.id, ext: e.ext ? 1 : 0, hz: e.hz || 0, len: e.len, data: e.data, age: e.seen ? now - e.seen : null };
+            });
+        });
+    }
+
+    var origApply = applySniff;
+    applySniff = function (d, phase) {
+        origApply(d, phase);
+        if (listening()) post({ t: 'sniff', buses: sniffTable(), lost: state.sniffLost.slice(), at: Date.now() });
+    };
+    var origPush = recPush;
+    recPush = function (frames, lost) {
+        origPush(frames, lost);
+        if (monFor && listening() && (frames.length || lost)) {
+            post({ t: 'frames', lost: lost, frames: frames.map(function (f) { return [f.t, f.where, f.id, f.ext ? 1 : 0, f.data]; }) });
+        }
+    };
+
+    function reply(id, err) { post({ t: 'done', id: id, error: err || null }); }
+
+    chan.onmessage = function (ev) {
+        var m = ev.data || {};
+        heard = Date.now();
+        if (m.t === 'hello') { post(status()); return; }
+        if (m.t === 'bye') { stopAll(); return; }
+        if (m.t === 'sniff') {
+            if (!m.on) { stopSniff().then(function () { reply(m.id); }); return; }
+            if (!state.connected) { reply(m.id, 'The config tool is not connected to the board.'); return; }
+            sniffFor = true;
+            var start = state.sniffOn ? Promise.resolve() : cmd.simple('sniff on').then(function () {
+                state.sniffOn = true; sniffWeStarted = true; state.sniff = [new Map(), new Map()];
+            });
+            start.then(function () { reply(m.id); renderTab(false); }, function (e) { sniffFor = false; reply(m.id, e.message); });
+            return;
+        }
+        if (m.t === 'monitor') {
+            if (!m.on) { stopMon().then(function () { reply(m.id); }); return; }
+            if (!state.connected) { reply(m.id, 'The config tool is not connected to the board.'); return; }
+            if (state.rec && state.rec.on) { reply(m.id, 'The config tool is recording: stop the recording first.'); return; }
+            if (!monFor) monFor = { previous: state.monFilters.slice() };
+            state.monFilters = m.filters.slice(0, (state.hello && state.hello.monFilters) || 8);
+            monApply().then(function () {
+                state.monOn = true; state.monT0 = null; state.monFrames = []; state.monLost = 0;
+                toast('Car Config is using the frame monitor (button test).');
+                renderTab(false);
+                reply(m.id);
+            }, function (e) { reply(m.id, e.message); });
+        }
+    };
+
+    function stopSniff() {
+        sniffFor = false;
+        if (!sniffWeStarted || !state.connected || state.tab === 'sniffer') { sniffWeStarted = false; return Promise.resolve(); }
+        sniffWeStarted = false;
+        return cmd.simple('sniff off').then(function () { state.sniffOn = false; renderTab(false); }, function () {});
+    }
+    function stopMon() {
+        if (!monFor) return Promise.resolve();
+        var prev = monFor.previous;
+        monFor = null;
+        return (state.monOn ? monStop() : Promise.resolve()).then(function () { state.monFilters = prev; renderTab(false); });
+    }
+    function stopAll() { return Promise.all([stopSniff(), stopMon()]); }
+
+    setInterval(function () {
+        if (!listening()) { if (sniffFor || monFor) stopAll(); return; }
+        post(status());
+        // The tool polls the sniffer only while its tab is open; keep it going for Car Config (the board stops it after 5 s).
+        if (sniffFor && state.connected && state.sniffOn && state.tab !== 'sniffer' && state.chg.phase !== 'base' && state.chg.phase !== 'act') {
+            sniffNow().catch(function () { /* a missed poll */ });
+        }
+    }, 1000);
+    window.addEventListener('pagehide', function () { post({ t: 'status', closed: true }); });
 })();

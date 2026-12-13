@@ -104,6 +104,34 @@
         sender doesn't use that byte; those buttons only arrive while the sender is sending.</li>
     </ul>
 
+    <p>Options that go through the CANisolator have <b>Write the CANisolator changes into a copy of the settings</b>: Car Config stores a
+      changed copy next to the original and chooses it, so the checks show what is left (usually the wheel and M1 Tune steps, which stay
+      yours). Findings Car Config can fix itself (a copy step reading the wrong bus) have the same kind of button. Nothing reaches the
+      board until you open the copy in the config tool (<b>From TunerControl…</b>), check it and press Send.</p>
+
+    <h2>Live: check the car</h2>
+    <p>With the <a href="../canisolator/index.html">CANisolator config tool</a> open in the same browser and connected to the board, Car
+      Config works with what is really on the buses. <b>Open the config tool</b> opens it in its own window: keep that window open (a
+      background tab is slowed down, and the board stops the sniffer and monitor when the page stops asking). Over USB the browser allows
+      the connection only on <code>localhost</code> or https; over Bluetooth the board can be watched from anywhere.</p>
+    <ul>
+      <li><b>The board's settings:</b> once connected, Car Config says whether the board runs the settings chosen at the top, and can store
+        and check the board's own.</li>
+      <li><b>Check the buses</b> starts the tool's ID sniffer and compares every frame the settings name with what the isolator receives:
+        missing frames, frames on the other bus (a device on the wrong side, or wrong bus sides), frames shorter than what a reader or a
+        copy step takes (the 2-byte wheel frame), the wheel's frame size and rate against its file, and frames no config names that still
+        pass to the M1.</li>
+      <li><b>Button test</b> uses the tool's frame monitor to watch the wheel's frame as the isolator receives it and the frame the isolator
+        sends to the M1. Press each button: it shows whether the press reached the M1's bus, and how often. Bits that change but belong to no
+        output point to the wheel running other settings. The tool's own monitor filters come back when the test stops.</li>
+    </ul>
+
+    <h2>Harness</h2>
+    <p>When a <a href="../harness/index.html">Harness Builder</a> system has a CAN network with both sides of a CANisolator, Car Config checks
+      it against the settings: each device (M1, Zestek wheel, dash LCD, found by name) is wired to the side Car Config expects, the speeds
+      match the isolator's, the onboard terminators drawn match the settings (per connector: port 1A, ports 1B–5B; with "swap buses" on, 1A
+      is bus B), and each bus has two terminations.</p>
+
     <h2>Check the wheel against a log</h2>
     <p>Choose a log recorded while pressing the buttons. For each control the page looks for the logged channel of the M1 switch it
       drives (Driver Switch 5, Driver Cruise On Switch, Driver Rotary Switch 3…) and counts how often it switched on. Channels that aren't

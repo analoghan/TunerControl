@@ -119,7 +119,7 @@ function ccAnalyze(opts) {
         sides = Object.assign({}, guess, opts.sides || {});
         inferred = !opts.sides;
     } else sides = { m1: 'A', zestek: 'A', dash: 'A' };
-    function add(level, title, text, ids) { findings.push({ level: level, title: title, text: text || '', ids: ids || [] }); }
+    function add(level, title, text, ids, fix) { findings.push({ level: level, title: title, text: text || '', ids: ids || [], fix: fix || null }); }
     var DEV = { m1: 'M1', zestek: 'Zestek wheel', dash: 'Dash LCD' };
 
     // ---- Who sends each frame, and on which side -------------------------------------------------------------------------
@@ -332,7 +332,8 @@ function ccAnalyze(opts) {
                     add('bad', name + ' reads ' + ccHex(op.src.id, op.src.ext) + ' from the wrong bus',
                         'It takes ' + ccHex(op.src.id, op.src.ext) + ' from bus ' + op.src.bus + ', but ' + sender + ' sends it on bus ' + snd[0].side +
                         '. The isolator never receives it on bus ' + op.src.bus + ', so the step always ' + effect + '. Set the step’s source to “a Bus ' +
-                        snd[0].side + ' frame”.', [op.src.id, r.first]);
+                        snd[0].side + ' frame”.', [op.src.id, r.first], { kind: 'src-bus', transformIndex: r.transform.index, step: k, bus: snd[0].side,
+                                                         text: 'Set step ' + (k + 1) + ' of “' + r.transform.name + '” to read bus ' + snd[0].side });
                 }
                 var beyond = srcLen === null ? [] : op.src.bits.filter(function (b) { return b.byte >= srcLen; });
                 if (beyond.length) {

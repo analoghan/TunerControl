@@ -12,7 +12,7 @@ var assert = require('assert');
 var ROOT = __dirname + '/../';
 
 var ctx = vm.createContext({ console: console, Math: Math, JSON: JSON });
-['car-config/can-bits.js', 'car-config/zestek-config.js', 'car-config/isolator-config.js', 'car-config/dash-map.js', 'car-config/car-check.js', 'car-config/car-names.js', 'car-config/car-plan.js', 'car-config/config-diff.js', 'lib/ld-parser.js', 'log-viewer/log-file.js', 'car-config/wheel-log.js', 'car-config/dbc-export.js'].forEach(function (f) {
+['car-config/can-bits.js', 'car-config/zestek-config.js', 'car-config/isolator-config.js', 'car-config/dash-map.js', 'car-config/car-check.js', 'car-config/car-names.js', 'car-config/car-plan.js', 'car-config/config-diff.js', 'lib/ld-parser.js', 'log-viewer/log-file.js', 'car-config/wheel-log.js', 'car-config/dbc-export.js', 'car-config/isolator-edit.js', 'car-config/live-link.js', 'car-config/live-check.js', 'car-config/button-test.js', 'harness/harness-can.js', 'car-config/harness-check.js'].forEach(function (f) {
     vm.runInContext(fs.readFileSync(ROOT + f, 'utf8'), ctx, { filename: f });
 });
 var C = ctx;
@@ -22,66 +22,8 @@ function test(name, fn) { tests.push({ name: name, fn: fn }); }
 function plain(x) { return JSON.parse(JSON.stringify(x)); }
 function bits(list) { return list.map(function (b) { return b.byte + '.' + b.bit; }).join(' '); }
 
-function field(name, stream, pos, width, order) {
-    return { byte_order: order === undefined ? 1 : order, division: 1, is_active: 1, multiplier: 1, name: name, offset: 0, start_position: pos,
-             stream_id: stream, width: width || 1 };
-}
-function empty(n) { var a = []; for (var i = 0; i < n; i++) a.push({ byte_order: 0, division: 0, is_active: 0, multiplier: 0, name: '', offset: 0, start_position: 0, stream_id: 0, width: 0 }); return a; }
-
-/** A wheel like the Aston's: 0x178 (2 bytes) with Horn, Cruise On, 2-Step; 0x17C with the dash keypad bits; LEDs from 0x650. */
-function zscp() {
-    var streams = [];
-    for (var i = 0; i < 120; i++) streams.push({ can_id: 0, is_active: 0, size: 0 });
-    streams[0] = { can_id: 0x178, is_active: 1, size: 2 };
-    streams[1] = { can_id: 0x17C, is_active: 1, size: 8 };
-    streams[2] = { can_id: 0x650, is_active: 2, size: 8 };
-    var out = [field('Horn', 0, 0), field('CruiseOn', 0, 2), field('TwoStep', 0, 6), field('ScreenNext', 1, 11), field('Unread', 1, 15), field('Spare', 0, 9)]
-        .concat(empty(58));
-    var inp = [field('CruiseEnable', 2, 61, 1, 0)].concat(empty(15));
-    var keys = [];
-    for (var k = 0; k < 32; k++) keys.push({ device_type: 6, config_buffer: [255, 0, 0, 255] });
-    keys[0].config_buffer = [0, 0, 0, 255];          // button 1: Horn, momentary
-    keys[1].config_buffer = [1, 0, 1, 0];            // button 2: Cruise On, toggle, LED = CruiseEnable
-    keys[10].config_buffer = [2, 0, 0, 255];         // left paddle: 2-step
-    keys[16].config_buffer = [3, 0, 0, 255];         // left joystick right: next screen
-    keys[13].config_buffer = [4, 0, 0, 255];         // left joystick up: bit nobody reads
-    keys[17] = { device_type: 5, config_buffer: [2, 0, 0, 0] };   // left joystick rotate left: brightness −
-    keys[19] = { device_type: 0, config_buffer: [1, 0, 0, 0] };   // right joystick press: OEM Adapter
-    return { can_config: { bit_rate: 3, speed: 4, stream_config: streams, out_boolean_data: out, out_integer_data: empty(32),
-                           in_boolean_data: inp, in_integer_data: empty(8) }, key_config: keys };
-}
-
-/** Isolator with the M1 on bus A: wheel 0x178 B → A, a merge transform reading 0x178 bytes 6–7, gauges A → B. */
-function isolator(defBA) {
-    var op = function (kind, o) {
-        return Object.assign({ kind: kind, srcBus: 0, srcId: 0, srcExt: 0, srcStart: 0, srcLen: 0, srcOrder: 0, srcSigned: 0, dstStart: 0, dstLen: 0,
-            dstOrder: 0, dstSigned: 0, value: 0, factor: 1, offset: 0, staleMs: 0, cmp: 0, step: 0, flags: 0 }, o);
-    };
-    return { format: 'CanIsolatorC6-settings', version: 1, saved: '2026-12-13T17:32:00Z', firmware: '2.11.4', settings: {
-        baud: [500000, 500000], swap: 0, def: [0, defBA === undefined ? 1 : defBA], txMaxAge: 50, btnStale: 250, btnId: 0, btnExt: 0, btn: [],
-        xforms: [{ name: 'ABS + wheel', ops: [op(2, { value: 8 }), op(4, { srcBus: 1, srcId: 0x178, srcStart: 48, srcLen: 8, srcOrder: 1, dstStart: 24, dstLen: 8, dstOrder: 1, flags: 2 })] }],
-        gens: [],
-        routes: [
-            { first: 0x2B2, last: 0, ext: 0, dir: 2, action: 0, xf: 2, minMs: 0, onChange: 0, hbMs: 0, note: 'ABS + buttons' },
-            { first: 0x178, last: 0, ext: 0, dir: 2, action: 0, xf: 0, minMs: 0, onChange: 0, hbMs: 0, note: 'Wheel' },
-            { first: 0x640, last: 0x6FF, ext: 0, dir: 1, action: 0, xf: 0, minMs: 0, onChange: 0, hbMs: 0, note: 'Gauges' }
-        ] } };
-}
-
-/** M1 reading 0x178 bits 0–15 (Big Endian, start bit = position) and 0x2B2 byte 0. */
-function m1() {
-    var sig = function (n, id, start, len, readers) {
-        return { firmware: n, title: 'FIRMWARE' + n, key: 'r:firmware' + n, signal: 'CAN.Receive.Custom.Message 1.Signal ' + n, bus: 'CAN Bus 2',
-                 id: id, ext: false, bits: C.cbMsbSeq(start, len), readers: readers || [] };
-    };
-    return { transmitStandard: 'CAN Bus 2', signals: [
-        sig(4, 0x2B2, 0, 8, [{ group: 'Brake.Pressure', usedBy: ['Brake'] }]),
-        sig(10, 0x178, 0, 1, [{ group: 'Driver.Switch 5', usedBy: ['Auxiliary.Output 8.Activate.Switch'] }]),
-        sig(12, 0x178, 2, 1, [{ group: 'Driver.Switch 6', usedBy: ['Driver.Cruise On Switch'] }]),
-        sig(16, 0x178, 6, 1, [{ group: 'Driver.Switch 2', usedBy: [] }]),
-        sig(20, 0x178, 12, 1, [])
-    ] };
-}
+var F = require('./fixtures-car-config.js')(C);
+var field = F.field, empty = F.empty, zscp = F.zscp, isolator = F.isolator, m1 = F.m1, m1WithMessages = F.m1WithMessages;
 
 function find(r, re) { return r.findings.filter(function (f) { return re.test(f.title); }); }
 
@@ -235,17 +177,6 @@ test('wheel names for the M1 Config Viewer: each FIRMWARE channel the wheel reac
 });
 
 /** m1() plus its receive messages as M1 Tune has them: Message 1 = 0x2B2 (byte 0 used), Message 3 = 0x178 (4 of 8 signals used). */
-function m1WithMessages(firmware) {
-    var m = m1(), slot = function (n, start, len) { return { n: n, start: start, length: len, resource: len ? 'Firmware x' : 'Display Only', used: len > 0 }; };
-    var free = function (from) { var a = []; for (var i = from; i <= 8; i++) a.push(slot(i, 0, 0)); return a; };
-    m.messages = [
-        { n: 1, bus: 'CAN Bus 2', id: 0x2B2, ext: false, format: 'Big Endian', signals: [slot(1, 0, 8)].concat(free(2)) },
-        { n: 3, bus: 'CAN Bus 2', id: 0x178, ext: false, format: 'Big Endian', signals: [slot(1, 0, 1), slot(2, 2, 1), slot(3, 6, 1), slot(4, 12, 1)].concat(free(5)) }
-    ];
-    m.freeFirmware = firmware || [7, 8, 9];
-    return m;
-}
-
 test('planner: free slots in the message that reads the wheel frame, then a copy into another frame through the isolator', function () {
     var z = C.zcParse(zscp()), iso = C.icParse(isolator());
     var plan = C.cpPlan({ zestek: z, isolator: iso, m1: m1WithMessages(), sides: { m1: 'A', zestek: 'B', dash: 'B' } }, 2);
@@ -357,6 +288,124 @@ test('DBC export: wheel outputs and LED inputs, M1 receive messages named from t
     assert.ok(/^BO_ 690 M1_Rx_1_0x2B2: 8/m.test(dbc) && /^ SG_ FIRMWARE4_Brake_Pressure : 7\|8@0\+/m.test(dbc), dbc);
     assert.ok(!/M1_Rx_3_0x178/.test(dbc), 'the wheel frame is described once, by the wheel');
     assert.ok(/CM_ SG_ 376 Horn "Zestek output 1 Horn";/.test(dbc));
+});
+
+var SIDES = { m1: 'A', zestek: 'B', dash: 'B' };
+
+test('write the planner’s copy into a copy of the settings: old wheel steps out, one byte copy in, checks follow', function () {
+    var z = C.zcParse(zscp()), file = isolator(), iso = C.icParse(file);
+    var plan = C.cpPlan({ zestek: z, isolator: iso, m1: m1WithMessages(), sides: SIDES }, 2);
+    var opt = plan.options.filter(function (o) { return o.kind === 'copy'; })[0];
+    var out = C.ieApplyPlan(file, opt);
+    assert.notStrictEqual(out, file);
+    assert.strictEqual(file.settings.xforms[0].ops.length, 2, 'the original is untouched');
+    var ops = out.settings.xforms[0].ops;
+    assert.deepStrictEqual(plain(ops.map(function (o) { return [o.kind, o.srcBus, o.srcId, o.srcStart, o.dstStart, o.flags, o.value]; })),
+        [[2, 0, 0, 0, 0, 0, 8], [4, 1, 0x178, 16, 8, 6, 0]], 'set length kept; copy B2 → B1, zero if missing + catch taps');
+    assert.strictEqual(out.settings.routes.length, 3, 'the route already passes: no new route');
+    var after = C.cdCompare('isolator', iso, C.icParse(out));
+    assert.deepStrictEqual(plain(after.map(function (d) { return d.change; })), ['changed']);
+    // No route for the frame: a new pass route with a new transform, before nothing (default drop → appended).
+    var f2 = isolator(0); f2.settings.routes.splice(0, 1); f2.settings.xforms = [];
+    var p2 = C.cpPlan({ zestek: z, isolator: C.icParse(f2), m1: m1WithMessages(), sides: SIDES }, 1).options.filter(function (o) { return o.kind === 'copy'; })[0];
+    var o2 = C.ieApplyPlan(f2, p2);
+    var r = o2.settings.routes[o2.settings.routes.length - 1];
+    assert.deepStrictEqual(plain([r.first, r.dir, r.action, r.xf]), [0x2B2, 2, 0, 2]);
+    assert.deepStrictEqual(plain(o2.settings.xforms[0].ops.map(function (o) { return [o.kind, o.value]; })), [[2, 8], [4, 0]]);
+    var full = isolator(); full.settings.xforms[0].ops = [1, 2, 3, 4, 5, 6].map(function () { return Object.assign({}, file.settings.xforms[0].ops[0]); });
+    assert.throws(function () { C.ieApplyPlan(full, Object.assign({}, opt, { edit: Object.assign({}, opt.edit, { remove: [] }) })); }, /7 steps; the board allows 6/);
+});
+
+test('fix a copy step that reads the wrong bus in a copy of the settings', function () {
+    var file = isolator();
+    file.settings.xforms[0].ops[1].srcBus = 0;
+    var r = C.ccAnalyze({ zestek: C.zcParse(zscp()), isolator: C.icParse(file), m1: m1(), dash: null, sides: SIDES });
+    var f = find(r, /wrong bus/)[0];
+    assert.deepStrictEqual(plain(f.fix), { kind: 'src-bus', transformIndex: 0, step: 1, bus: 'B', text: 'Set step 2 of “ABS + wheel” to read bus B' });
+    var out = C.ieApplyFix(file, f.fix);
+    assert.strictEqual(out.settings.xforms[0].ops[1].srcBus, 1);
+    var r2 = C.ccAnalyze({ zestek: C.zcParse(zscp()), isolator: C.icParse(out), m1: m1(), dash: null, sides: SIDES });
+    assert.strictEqual(find(r2, /wrong bus/).length, 0);
+});
+
+function capture(list) {
+    var buses = [[], []];
+    list.forEach(function (e) { buses[e[0] === 'A' ? 0 : 1].push({ id: e[1], ext: 0, hz: e[3] || 20, len: e[2], data: '00'.repeat(e[2]), age: e[4] || 50 }); });
+    return { buses: buses, at: 0 };
+}
+
+test('live bus check: missing, short, wrong-bus and unknown frames from the sniffer', function () {
+    var z = C.zcParse(zscp()), iso = C.icParse(isolator()), m = m1();
+    var res = C.ccAnalyze({ zestek: z, isolator: iso, m1: m, dash: null, sides: SIDES });
+    var opts = { result: res, zestek: z, isolator: iso, m1: m, dash: null };
+    var L = C.lcCheck(opts, capture([['B', 0x178, 2], ['B', 0x17C, 8], ['B', 0x2B2, 8, 50], ['B', 0x123, 8, 10], ['A', 0x640, 8]]));
+    var row = function (id) { return L.rows.filter(function (r) { return r.id === id; })[0]; };
+    assert.strictEqual(row(0x178).level, 'bad', 'the copy step reads byte 6 of a 2-byte frame');
+    assert.ok(find(L, /0x178 is 2 bytes long on the bus/).length);
+    assert.strictEqual(row(0x2B2).level, 'ok');
+    assert.deepStrictEqual(plain(L.others.map(function (o) { return [o.id, o.bus, o.verdict]; })), [[0x640, 'A', 'passes to bus B (route 3 “Gauges”)'], [0x123, 'B', 'passes to bus A (default)']]);
+    assert.ok(find(L, /1 frame no config reads pass to the M1/).length);
+    // The wheel's frame on the M1's side instead: wired to the wrong side (or the sides are wrong).
+    var W = C.lcCheck(opts, capture([['A', 0x178, 2], ['B', 0x2B2, 8]]));
+    assert.ok(find(W, /0x178 is on bus A, not bus B/).length, JSON.stringify(W.findings));
+    // Gone: a frame the M1 reads that the bus no longer carries; and a rate far from the wheel's file.
+    var G = C.lcCheck(opts, capture([['B', 0x178, 2, 20, 9000], ['B', 0x17C, 8, 5]]));
+    assert.ok(/stopped/.test(row.call(null, 0x178) && G.rows.filter(function (r) { return r.id === 0x178; })[0].notes.join()));
+    assert.ok(find(G, /0x2B2 is not on bus B/).length);
+    assert.ok(find(G, /0x17C arrives at 5.0 Hz, the wheel’s file says 20 Hz/).length);
+});
+
+test('button test: the wheel bit and the bit the isolator sends the M1, presses counted on both', function () {
+    var z = C.zcParse(zscp()), iso = C.icParse(isolator());
+    var res = C.ccAnalyze({ zestek: z, isolator: iso, m1: m1(), dash: null, sides: SIDES });
+    var plan = C.btPlan(res);
+    assert.deepStrictEqual(plain(plan.filters), [{ where: 2, ext: 0, first: 0x178, last: 0x178 }, { where: 4, ext: 0, first: 0x178, last: 0x178 },
+                                                 { where: 2, ext: 0, first: 0x17C, last: 0x17C }]);
+    var horn = plan.controls.filter(function (c) { return c.label === 'Button 1'; })[0];
+    assert.deepStrictEqual(plain([horn.wheel.where, horn.wheel.label, horn.m1.map(function (w) { return [w.where, w.label]; }), horn.firmware]),
+        [2, '0x178 B0 bit 7', [[4, '0x178 B0 bit 7']], ['FIRMWARE10']]);
+    var t = C.btNew(plan), fr = [], at = 0;
+    // Horn pressed twice and forwarded; Cruise On (B0 bit 5) pressed on the wheel but the forwarded frame never shows it.
+    [[0, 0], [0x80, 0x80], [0, 0], [0x80, 0x80], [0, 0], [0x20, 0], [0, 0]].forEach(function (v) {
+        fr.push([at, 2, 0x178, 0, ('0' + v[0].toString(16)).slice(-2) + '00']);
+        fr.push([at + 0.001, 4, 0x178, 0, ('0' + v[1].toString(16)).slice(-2) + '00']);
+        at += 0.1;
+    });
+    fr.push([at, 2, 0x178, 0, '0040']); fr.push([at + 0.1, 2, 0x178, 0, '0000']);   // B1 bit 6 = output Spare, on no control
+    fr.push([at + 0.2, 2, 0x178, 0, '0001']); fr.push([at + 0.3, 2, 0x178, 0, '0000']);   // B1 bit 0: no output at all
+    C.btFeed(t, fr, 0);
+    var rep = C.btReport(t), r = function (label) { return rep.rows.filter(function (x) { return x.label === label; })[0]; };
+    assert.deepStrictEqual(plain([r('Button 1').level, r('Button 1').note]), ['ok', 'pressed 2×, arrived every time']);
+    assert.strictEqual(r('Button 2').level, 'bad');
+    assert.ok(/never changed on the M1’s bus/.test(r('Button 2').note), r('Button 2').note);
+    assert.strictEqual(rep.rows.filter(function (x) { return /paddle/i.test(x.label); })[0].level, 'untested', JSON.stringify(rep.rows.map(function (x) { return x.label; })));
+    assert.ok(rep.other.some(function (o) { return o.byte === 1 && o.bit === 0; }), 'B1 bit 0 changed with no output on it');
+});
+
+test('harness check: device sides, speeds and isolator terminators against the harness CAN network', function () {
+    var z = C.zcParse(zscp()), file = isolator(), iso = C.icParse(file);
+    var res = C.ccAnalyze({ zestek: z, isolator: iso, m1: m1(), dash: C.DASH_MAP, sides: SIDES });
+    var net = { id: 'n1', name: 'CAN 2', bitrate: 500, notes: '', hubLinks: [{ a: 'hB', b: 'h3', data: true }], terminators: [], feeds: [], powerLinks: [],
+        hubs: [{ id: 'hA', name: 'Iso 1A', type: 'isolator', side: 'A', termination: true, bridge: { net: 'n1', hub: 'hB' }, ports: [] },
+               { id: 'hB', name: 'Iso 1B–5B', type: 'isolator', side: 'B', termination: false, bridge: { net: 'n1', hub: 'hA' }, ports: [] },
+               { id: 'h3', name: '3 Port Hub', ports: [] }],
+        devices: [{ id: 'd1', name: 'M142', hub: 'hA', termination: true, bitrate: '' }, { id: 'd2', name: 'Zestek Wheel', hub: 'h3', termination: true, bitrate: '' },
+                  { id: 'd3', name: 'Dashboard (LCD)', hub: 'hA', termination: false, bitrate: '1000' }] };
+    file.settings.term = [1, 1];
+    var h = C.hcCheck([{ name: 'Car', canNetworks: [net] }], { result: res, isolator: iso, raw: file.settings });
+    assert.strictEqual(h.network, 'CAN 2');
+    assert.deepStrictEqual(plain(h.rows.map(function (r) { return [r.dev, r.harnessSide, r.carSide, r.level]; })),
+        [['m1', 'A', 'A', 'ok'], ['zestek', 'B', 'B', 'ok'], ['dash', 'A', 'B', 'bad']]);
+    assert.ok(find(h, /Dash LCD: the harness and Car Config disagree/).length);
+    assert.ok(find(h, /Harness speeds differ from the isolator’s bus A/).length, 'the LCD at 1 Mbit/s');
+    assert.ok(find(h, /terminator on ports 1B–5B: the harness says off, the settings on/).length);
+    assert.ok(!find(h, /Bus A has/).length, 'M142 + the isolator’s 1A terminator');
+    assert.ok(find(h, /Bus B has 1 termination in the harness/).length, 'only the wheel terminates bus B');
+    // Swap buses: connector 0 (1A) is bus B in the settings.
+    file.settings.swap = 1;
+    var hs = C.hcCheck([{ name: 'Car', canNetworks: [net] }], { result: res, isolator: iso, raw: file.settings });
+    assert.strictEqual(hs.rows[0].harnessSide, 'B');
+    assert.deepStrictEqual(plain(C.hcCheck([{ name: 'x', canNetworks: [] }], { result: res }).rows), []);
 });
 
 test('cross-check: a frame the M1 needs that the isolator drops', function () {
