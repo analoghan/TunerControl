@@ -74,6 +74,7 @@ var HP_CONTACTS = [
 var HP_SEAL_PLUGS = { '20': '0413-204-2005', '16': '114017', '12': '114017', '8': '114018', '4': '114019' };
 var HP_NO_PART = /^(|n\/a|na|none|-|tbd|\?|empty|unused|not used)$/i;
 var HP_LIBRARY_PREFIX = 'part|';
+var HP_PHOTO_PREFIX = 'photo|';   // photos of built-in (Deutsch) parts: JSON { images: [{ id, mime, w, h, caption, source }] }
 var HP_LIBRARY_FIELDS = ['pn', 'kind', 'description', 'cavities', 'gender', 'size', 'awgThick', 'awgThin', 'amps', 'contacts', 'seal', 'plug',
     'lock', 'mate', 'notes'];
 
@@ -281,6 +282,37 @@ function hpLoadLibrary() {
     });
 }
 
+/**
+ * Key of the stored photos for a part the built-in Deutsch reference knows: a housing by series and side ('dt04' = DT receptacle,
+ * 'dtm06' = DTM plug; one photo per side, whatever the count), a contact by its part number. '' for anything else.
+ */
+function hpPhotoKey(pn) {
+    var d = hpDeutsch(pn);
+    if (d) return d.series.toLowerCase() + (d.gender === 'pin' ? '04' : '06');
+    var c = hpContact(pn, null);
+    return c ? c.pn.toLowerCase() : '';
+}
+
+/** { key: { images } } — photos of built-in parts, from stored resource names ('photo|<key>'). */
+function hpLoadPhotos() {
+    return hsResourceNames().catch(function () { return {}; }).then(function (names) {
+        var out = {};
+        Object.keys(names || {}).forEach(function (k) {
+            if (k.indexOf(HP_PHOTO_PREFIX) !== 0) return;
+            try { var r = JSON.parse(names[k]); if (r && r.images && r.images.length) out[k.slice(HP_PHOTO_PREFIX.length)] = r; } catch (e) { /* not ours */ }
+        });
+        return out;
+    });
+}
+
+/** Store the photos of a built-in part (null or no images removes them). */
+function hpSavePhotos(key, rec) {
+    var text = rec && rec.images && rec.images.length ? JSON.stringify(rec) : '';
+    if (hsBackend === 'server') return apiSaveResourceName(HP_PHOTO_PREFIX + key, text);
+    if (hsBackend === 'browser') return saveResourceName(HP_PHOTO_PREFIX + key, text);
+    return Promise.resolve();
+}
+
 /** Store one part (null removes the part under `key`). In-memory storage keeps nothing. */
 function hpSavePart(key, part) {
     var text = part ? JSON.stringify(part) : '';
@@ -291,5 +323,5 @@ function hpSavePart(key, part) {
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = { hpDeutsch: hpDeutsch, hpHousing: hpHousing, hpContact: hpContact, hpContactFor: hpContactFor, hpFill: hpFill,
-        harnessPartChecks: harnessPartChecks, harnessPartsUsed: harnessPartsUsed, HP_CONTACTS: HP_CONTACTS, HP_SERIES: HP_SERIES };
+        harnessPartChecks: harnessPartChecks, harnessPartsUsed: harnessPartsUsed, hpPhotoKey: hpPhotoKey, HP_CONTACTS: HP_CONTACTS, HP_SERIES: HP_SERIES };
 }

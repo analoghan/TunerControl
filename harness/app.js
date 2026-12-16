@@ -12,7 +12,7 @@ var state = {
     checks: [], issuesByRow: {}, issuesByBlock: {},
     tab: 'connectors',
     selConnector: null, selSplice: null,
-    tunes: [], tunePkg: null, tuneId: '', resourceNames: {}, show: 'problems', parts: {},
+    tunes: [], tunePkg: null, tuneId: '', resourceNames: {}, show: 'problems', parts: {}, photos: {},
     openIssues: {},       // 'kind|block|index' → true for rows whose problem details are shown
     diagram: '',          // '' = overview, 'system', 'trace:<key>', or a connector/splice id
     systems: [],          // all harness systems
@@ -2815,12 +2815,50 @@ function partRecord(pn) {
     return key && state.parts[key] ? state.parts[key] : null;
 }
 
-/** A small photo of a library part (first image), click for full size; '' when it has none. */
+/**
+ * Photos are kept in two places: on a library entry ('lib:<key>') and, for parts the built-in Deutsch reference knows, under
+ * 'ref:<photo key>' (hpPhotoKey). photoHolder(view) → { rec, save, name } for either; rec is created for a built-in part on demand.
+ */
+function photoHolder(view, create) {
+    var i = view.indexOf(':'), kind = view.slice(0, i), key = view.slice(i + 1);
+    if (kind === 'lib') {
+        var p = state.parts[key];
+        return p ? { rec: p, name: p.pn, save: function () { return hpSavePart(key, p); } } : null;
+    }
+    var r = state.photos[key] || (create ? (state.photos[key] = { images: [] }) : { images: [] });
+    return { rec: r, name: key.toUpperCase(), save: function () {
+        if (!r.images || !r.images.length) delete state.photos[key];
+        return hpSavePhotos(key, r);
+    } };
+}
+
+/** Where a part's photos are: its library entry's if it has any, else the built-in part's. { view, images, name } or null. */
+function partPhotos(pn) {
+    var p = partRecord(pn);
+    if (p && p.images && p.images.length) return { view: 'lib:' + hpKey(pn), images: p.images, name: p.pn };
+    var pk = hpPhotoKey(pn), r = pk && state.photos[pk];
+    return r && r.images && r.images.length ? { view: 'ref:' + pk, images: r.images, name: harnessText(pn) } : null;
+}
+
+function photoThumbHtml(view, im, name, cls) {
+    return '<button class="part-thumb ' + (cls || '') + '" data-part-view="' + esc(view) + '" title="' + esc(im.caption || name) + '" aria-label="Photo of ' +
+        esc(name) + ' full size"><img data-image-id="' + esc(im.id) + '" alt="' + esc(im.caption || name) + '"></button>';
+}
+
+/** A small photo of a part (first image), click for full size; '' when it has none. */
 function partThumbHtml(pn, cls) {
-    var p = partRecord(pn), im = p && p.images && p.images[0];
-    if (!im) return '';
-    return '<button class="part-thumb ' + (cls || '') + '" data-part-view="' + esc(hpKey(pn)) + '" title="' + esc(im.caption || p.pn) + '" aria-label="Photo of ' +
-        esc(p.pn) + ' full size"><img data-image-id="' + esc(im.id) + '" alt="' + esc(im.caption || p.pn) + '"></button>';
+    var ph = partPhotos(pn);
+    return ph ? photoThumbHtml(ph.view, ph.images[0], ph.name, cls) : '';
+}
+
+/** A table cell with the photo of `view` and buttons to add or remove one. */
+function photoCellHtml(view, name) {
+    var h = photoHolder(view), images = h && h.rec.images || [], n = images.length;
+    return '<td class="part-photo">' + (n ? photoThumbHtml(view, images[0], name) : '') +
+        '<label class="btn btn-small btn-secondary" title="Add a photo of ' + esc(name) + '">' + (n ? '+' : 'Add photo') +
+        '<input type="file" class="part-add-image" data-part-image="' + esc(view) + '" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple></label>' +
+        (n ? '<button class="btn btn-small btn-danger" data-part-image-remove="' + esc(view) + '" title="Remove the first photo" aria-label="Remove photo of ' + esc(name) + '">&times;</button>' +
+            (n > 1 ? '<span class="hint">' + n + '</span>' : '') : '') + '</td>';
 }
 
 function partLinkHtml(pn) {
@@ -2828,26 +2866,33 @@ function partLinkHtml(pn) {
     return /^https?:\/\//i.test(u) ? ' <a class="part-link" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">product page</a>' : '';
 }
 
-/** Photos of a library part: viewing, adding (stored like connector images) and removing. */
-function partViewImage(key) {
-    var p = state.parts[key];
-    if (p && p.images && p.images.length) viewImage(p.images[0], p.pn);
+function partViewImage(view) {
+    var h = photoHolder(view);
+    if (h && h.rec.images && h.rec.images.length) viewImage(h.rec.images[0], h.name);
 }
 
-function partAddImages(key, files) {
-    var p = state.parts[key];
-    if (!p) return Promise.resolve();
+function partAddImages(view, files) {
+    var h = photoHolder(view, true);
+    if (!h) return Promise.resolve();
     return Array.prototype.slice.call(files || []).reduce(function (chain, file) {
         return chain.then(function () {
             if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error(file.name + ' is not a PNG, JPEG, GIF or WebP image.');
             return Promise.all([hsPutImage(file, file.type), imageSize(file)]).then(function (r) {
-                (p.images = p.images || []).push({ id: r[0], mime: file.type, w: r[1].w, h: r[1].h, caption: '' });
+                (h.rec.images = h.rec.images || []).push({ id: r[0], mime: file.type, w: r[1].w, h: r[1].h, caption: '' });
             });
         });
-    }, Promise.resolve()).then(function () { return hpSavePart(key, p); }).then(function () { renderParts(); partsChanged(); },
+    }, Promise.resolve()).then(function () { return h.save(); }).then(function () { renderParts(); partsChanged(); },
         function (err) { showError('Could not add the photo: ' + err.message); renderParts(); });
 }
-var partsSaveTimers = {};
+
+function partRemoveImage(view) {
+    var h = photoHolder(view);
+    if (!h || !h.rec.images || !h.rec.images.length || !window.confirm('Remove this photo of ' + h.name + '?')) return;
+    h.rec.images.shift();
+    if (!h.rec.images.length) delete h.rec.images;
+    h.save().catch(function (err) { showError('Could not save the photo change: ' + err.message); });
+    renderParts(); partsChanged();
+}
 
 /** Under a connector's fields: what its part number says, and a button to fill the BOM parts from it. */
 function housingHintHtml(c) {
@@ -2886,12 +2931,7 @@ function partsInfoHtml(u) {
 }
 
 function partsLibraryRowHtml(key, p) {
-    var n = (p.images || []).length;
-    var photo = '<td class="part-photo">' + partThumbHtml(p.pn) +
-        '<label class="btn btn-small btn-secondary" title="Add a photo of this part">' + (n ? '+' : 'Add photo') +
-        '<input type="file" class="part-add-image" data-part-image="' + esc(key) + '" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple></label>' +
-        (n ? '<button class="btn btn-small btn-danger" data-part-image-remove="' + esc(key) + '" title="Remove the first photo" aria-label="Remove photo of ' + esc(p.pn) + '">&times;</button>' +
-            (n > 1 ? '<span class="hint">' + n + '</span>' : '') : '') + '</td>';
+    var photo = photoCellHtml('lib:' + key, p.pn);
     return '<tr data-part="' + esc(key) + '">' + photo + PART_FIELDS.map(function (f) {
         var v = p[f[0]] === undefined ? '' : p[f[0]];
         if (f[0] === 'kind') {
@@ -2932,15 +2972,23 @@ function renderParts() {
         '<div class="build-bar"><input type="text" class="text-input" id="parts-new" placeholder="Part number" aria-label="New part number">' +
         '<select id="parts-new-kind" aria-label="Kind of part"><option>housing</option><option>contact</option></select>' +
         '<button class="btn btn-small btn-secondary" id="parts-add">Add part</button></div>';
-    html += '<details class="parts-ref"><summary class="hint">Deutsch reference (built in)</summary><p class="hint">Housings: &lt;series&gt;&lt;04 receptacle | 06 plug&gt;-&lt;count&gt;&lt;P pins | S sockets&gt;[key][-modifier], ' +
-        'e.g. DTM06-4S-E007. Wedgelock and sealing plug by series; mating half = same series, count and key, other gender.</p>' +
-        prTable(['Series', 'Contact size', 'Wire', 'Current', 'Counts', 'Wedgelock', 'Sealing plug'], Object.keys(HP_SERIES).map(function (k) {
-            var s = HP_SERIES[k];
-            return [k, s.size, s.awgThick + '–' + s.awgThin + ' AWG', s.amps + ' A', s.counts.join(', '), s.lock + 'nP / ' + s.lock + 'nS', s.plug];
-        }), 'parts-ref-table') +
-        prTable(['Contact', 'Kind', 'Size', 'Wire', 'Plating', 'Form'], HP_CONTACTS.map(function (c) {
-            return [c[0], c[1], c[2], (c[3] === c[4] ? c[3] : c[3] + '–' + c[4]) + ' AWG', c[5], c[6]];
-        }), 'parts-ref-table') + '</details>';
+    var refOpen = el.querySelector && el.querySelector('details.parts-ref');
+    html += '<details class="parts-ref"' + (refOpen && refOpen.open ? ' open' : '') + '><summary class="hint">Deutsch reference (built in)</summary><p class="hint">Housings: &lt;series&gt;&lt;04 receptacle | 06 plug&gt;-&lt;count&gt;&lt;P pins | S sockets&gt;[key][-modifier], ' +
+        'e.g. DTM06-4S-E007. Wedgelock and sealing plug by series; mating half = same series, count and key, other gender. ' +
+        'Photos are one per series and side (any count) and one per contact; they show wherever those parts are used.</p>' +
+        '<div class="table-scroll"><table class="event-table data-table parts-ref-table"><thead><tr><th>Series</th><th>Receptacle (04, pins)</th><th>Plug (06, sockets)</th>' +
+        '<th>Contact size</th><th>Wire</th><th>Current</th><th>Counts</th><th>Wedgelock</th><th>Sealing plug</th></tr></thead><tbody>' +
+        Object.keys(HP_SERIES).map(function (k) {
+            var s = HP_SERIES[k], lk = k.toLowerCase();
+            return '<tr><td class="param-name">' + k + '</td>' + photoCellHtml('ref:' + lk + '04', k + '04 receptacle') + photoCellHtml('ref:' + lk + '06', k + '06 plug') +
+                '<td>' + s.size + '</td><td>' + s.awgThick + '–' + s.awgThin + ' AWG</td><td>' + s.amps + ' A</td><td>' + s.counts.join(', ') + '</td><td>' +
+                esc(s.lock) + 'nP / ' + esc(s.lock) + 'nS</td><td>' + esc(s.plug) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        '<div class="table-scroll"><table class="event-table data-table parts-ref-table"><thead><tr><th>Contact</th><th>Photo</th><th>Kind</th><th>Size</th><th>Wire</th>' +
+        '<th>Plating</th><th>Form</th></tr></thead><tbody>' + HP_CONTACTS.map(function (c) {
+            return '<tr><td class="param-name">' + esc(c[0]) + '</td>' + photoCellHtml('ref:' + c[0].toLowerCase(), c[0]) + '<td>' + c[1] + '</td><td>' + c[2] + '</td><td>' +
+                (c[3] === c[4] ? c[3] : c[3] + '–' + c[4]) + ' AWG</td><td>' + c[5] + '</td><td>' + c[6] + '</td></tr>';
+        }).join('') + '</tbody></table></div></details>';
     el.innerHTML = html;
     loadThumbnails(el);
 }
@@ -3006,15 +3054,7 @@ $('parts').addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!b) return;
     if (b.hasAttribute('data-part-view')) { partViewImage(b.getAttribute('data-part-view')); return; }
-    if (b.hasAttribute('data-part-image-remove')) {
-        var pk = b.getAttribute('data-part-image-remove'), pp = state.parts[pk];
-        if (!pp || !pp.images || !pp.images.length || !window.confirm('Remove this photo of ' + pp.pn + '?')) return;
-        pp.images.shift();
-        if (!pp.images.length) delete pp.images;
-        hpSavePart(pk, pp).catch(function (err) { showError('Could not save the part: ' + err.message); });
-        renderParts(); partsChanged();
-        return;
-    }
+    if (b.hasAttribute('data-part-image-remove')) { partRemoveImage(b.getAttribute('data-part-image-remove')); return; }
     if (b.id === 'parts-fill-all') fillFromHousing(state.model.connectors);
     else if (b.id === 'parts-add') {
         var pn = $('parts-new').value;
@@ -3036,6 +3076,10 @@ $('parts').addEventListener('click', function (e) {
 
 hsChooseBackend().then(function (backend) {
     $('storage-hint').textContent = STORAGE_HINTS[backend];
+    hpLoadPhotos().then(function (photos) {
+        state.photos = photos;
+        if (state.model) renderAll();
+    }).catch(function () { /* no photos yet */ });
     hpLoadLibrary().then(function (lib) {
         state.parts = lib;
         if (state.model) { runChecks(); renderAll(); }
