@@ -319,7 +319,7 @@ function renderAll() {
 var checkTimer = null;
 
 function runChecks() {
-    state.checks = harnessCheck(state.model).concat(cableIssues());
+    state.checks = harnessCheck(state.model).concat(cableIssues(), wireIssues());
     state.issuesByRow = {}; state.issuesByBlock = {};
     state.checks.forEach(function (i) {
         if (i.ref) {
@@ -437,6 +437,16 @@ function cableIssues() {
         });
     });
     return out;
+}
+
+/** Wire size, colour, circuit number and load checks (harness-wire.js), tied to the cavity or splice row they come from. */
+function wireIssues() {
+    var refs = new Map();
+    state.model.connectors.forEach(function (c) { c.pins.forEach(function (p, i) { refs.set(p, { kind: 'pin', block: c.id, index: i }); }); });
+    state.model.splices.forEach(function (s) { s.wires.forEach(function (w, i) { refs.set(w, { kind: 'wire', block: s.id, index: i }); }); });
+    return harnessWireChecks(state.model, harnessCutList(state.model)).map(function (i) {
+        return { severity: i.severity, where: i.where, message: i.message, target: null, ref: (i.ref && refs.get(i.ref)) || null, fix: null };
+    });
 }
 
 /** A connector's pin fields: the editor always has the Cable column (to name a cable on any connector); elsewhere (the PDF) only
@@ -657,7 +667,8 @@ function renderSpliceList() {
 // =========================================================================
 
 var CONNECTOR_FIELDS = [['id', 'Name (used in connections)'], ['title', 'Title'], ['sheet', 'Sheet'], ['connector', 'Connector'],
-    ['boot', 'Boot'], ['mateConn', 'Mate connector'], ['matePin', 'Mate pin'], ['notes', 'Notes']];
+    ['boot', 'Boot'], ['mateConn', 'Mate connector'], ['matePin', 'Mate pin'], ['notes', 'Notes'],
+    ['seal', 'Wire seal (each wired cavity)'], ['plug', 'Cavity plug (each empty cavity)'], ['lock', 'Secondary lock (wedgelock)']];
 var SPLICE_FIELDS = [['id', 'Name (used in connections)'], ['sheet', 'Sheet'], ['type', 'Splice type'], ['boot', 'Boot'], ['notes', 'Notes']];
 
 function fieldsHtml(block, fields) {
@@ -825,7 +836,7 @@ function renameBlock(block, isConnector, newId, input) {
         refs.forEach(function (r) { r[0][r[1]] = isConnector ? newId + r[2].slice(oldId.length) : newId; });
     }
     block.id = newId;
-    if (isConnector) harnessRenameLengths(state.model, oldId, newId);
+    if (isConnector) { harnessRenameLengths(state.model, oldId, newId); harnessRenameWireData(state.model, oldId, newId); }
     if (isConnector && state.system && canRenameConnector(canNetworks(), currentKey(), oldId, newId)) canSave();
     if (isConnector) state.selConnector = newId; else state.selSplice = newId;
     showError('');
@@ -1611,6 +1622,7 @@ function exportPdf() {
         if (opts.cutlist || opts.bom) {
             var wires = buildWires();
             if (opts.cutlist) sections.push({ title: 'Cut list', html: buildCutListHtml(wires, true), newPage: sections.length > 0 });
+            if (opts.cutlist && harnessElectrical(state.model, wires).length) sections.push({ title: 'Wire sizes and fuses', html: buildElectricalHtml(wires, true), newPage: false });
             if (opts.bom) sections.push({ title: 'Bill of materials', html: buildBomHtml(harnessBom(state.model, wires)), newPage: sections.length > 0 });
         }
         if (opts.pinouts) {
@@ -1656,18 +1668,74 @@ function buildEndHtml(end, forPdf) {
     return '<button class="link-btn param-name" data-build-goto="' + esc(end.label) + '">' + text + '</button>' + note;
 }
 
+/** Whether any wire has a value in this wireData field (the PDF leaves out empty columns). */
+function buildHasData(wires, field) {
+    return wires.some(function (w) { return harnessText(harnessWireData(state.model, w.key)[field]); });
+}
+
+function buildInput(w, field, cls, label, type) {
+    var v = harnessWireData(state.model, w.key)[field];
+    return '<input type="' + (type || 'text') + '" class="text-input ' + cls + '"' + (type === 'number' ? ' min="0" step="any"' : '') + ' data-key="' + esc(w.key) +
+        '" data-wire-field="' + field + '" value="' + (v === undefined ? '' : esc(v)) + '" aria-label="' + esc(label) + '" placeholder="—">';
+}
+
 function buildCutListHtml(wires, forPdf) {
     var unit = state.model.lengthUnit || 'mm';
-    return '<div class="table-scroll"><table class="event-table data-table build-table"><thead><tr><th>#</th><th>From</th><th>Terminal</th><th>To</th>' +
-        '<th>Terminal</th><th>Wire part number</th><th>Wire</th><th>Cable</th><th>Length (' + esc(unit) + ')</th><th>Function</th><th>Note</th></tr></thead><tbody>' +
+    var withCircuit = !forPdf || buildHasData(wires, 'circuit'), withPower = !forPdf || buildHasData(wires, 'load') || buildHasData(wires, 'protection');
+    function data(w, f) { var v = harnessWireData(state.model, w.key)[f]; return v === undefined ? '' : esc(v); }
+    return '<div class="table-scroll"><table class="event-table data-table build-table"><thead><tr><th>#</th>' + (withCircuit ? '<th>Circuit</th>' : '') +
+        '<th>From</th><th>Terminal</th><th>To</th><th>Terminal / end part</th><th>Wire part number</th><th>Wire</th><th>Gauge</th><th>Cable</th><th>Length (' + esc(unit) + ')</th>' +
+        (withPower ? '<th>Load (A)</th><th>Protection (A)</th>' : '') + '<th>Function</th><th>Note</th></tr></thead><tbody>' +
         wires.map(function (w, i) {
+            var n = i + 1, spec = hwSpec(w.wirePn, w.wire);
             var len = forPdf ? (w.length === null ? '' : esc(w.length)) : '<input type="number" class="text-input build-length" min="0" step="any" data-key="' +
-                esc(w.key) + '" value="' + (w.length === null ? '' : esc(w.length)) + '" aria-label="Length of wire ' + (i + 1) + '" placeholder="—">';
-            return '<tr' + (w.problem ? ' class="build-problem"' : '') + '><td>' + (i + 1) + '</td><td>' + buildEndHtml(w.from, forPdf) + '</td><td>' + esc(w.from.terminal) +
-                '</td><td>' + buildEndHtml(w.to, forPdf) + '</td><td>' + esc(w.to.kind === 'terminal' ? '' : w.to.terminal) + '</td><td class="param-name">' +
-                esc(w.wirePn) + '</td><td>' + esc(w.wire) + '</td><td>' + esc(w.cableName || '') + '</td><td class="num">' + len + '</td><td>' + esc(w.function) + '</td><td>' +
+                esc(w.key) + '" value="' + (w.length === null ? '' : esc(w.length)) + '" aria-label="Length of wire ' + n + '" placeholder="—">';
+            var toTerm = w.to.kind === 'terminal' ? (forPdf ? data(w, 'endPart') : buildInput(w, 'endPart', 'build-endpart', 'End part of wire ' + n))
+                : esc(w.to.terminal);
+            return '<tr' + (w.problem ? ' class="build-problem"' : '') + '><td>' + n + '</td>' +
+                (withCircuit ? '<td>' + (forPdf ? data(w, 'circuit') : buildInput(w, 'circuit', 'build-circuit', 'Circuit of wire ' + n)) + '</td>' : '') +
+                '<td>' + buildEndHtml(w.from, forPdf) + '</td><td>' + esc(w.from.terminal) + '</td><td>' + buildEndHtml(w.to, forPdf) + '</td><td>' + toTerm +
+                '</td><td class="param-name">' + esc(w.wirePn) + '</td><td>' + esc(w.wire) + '</td><td>' + esc(spec.gaugeLabel) + '</td><td>' + esc(w.cableName || '') +
+                '</td><td class="num">' + len + '</td>' +
+                (withPower ? '<td class="num">' + (forPdf ? data(w, 'load') : buildInput(w, 'load', 'build-amps', 'Load of wire ' + n + ' in amps', 'number')) +
+                    '</td><td class="num">' + (forPdf ? data(w, 'protection') : buildInput(w, 'protection', 'build-amps', 'Protection of wire ' + n + ' in amps', 'number')) + '</td>' : '') +
+                '<td>' + esc(w.function) + '</td><td>' +
                 (w.problem ? markerHtml([{ severity: 'warning', message: w.problem }]) + ' ' + esc(w.problem) : '') + '</td></tr>';
         }).join('') + '</tbody></table></div>';
+}
+
+/** Wires with a load or protection: wire size, current it carries, voltage drop, and what to change. */
+function buildElectricalHtml(wires, forPdf) {
+    var rows = harnessElectrical(state.model, wires), set = state.model.electrical || {};
+    var volts = set.volts || 13.5, limit = set.dropLimit || 0.5;
+    function num(v, d) { return v === null || v === undefined ? '<span class="muted">—</span>' : esc(String(Math.round(v * Math.pow(10, d)) / Math.pow(10, d))); }
+    var html = forPdf ? '' : '<div class="build-bar"><label class="hint">Supply <input type="number" class="text-input build-amps" min="0" step="any" data-elec="volts" value="' +
+        esc(volts) + '" aria-label="Supply voltage"> V</label><label class="hint">Voltage drop limit <input type="number" class="text-input build-amps" min="0" step="any" data-elec="dropLimit" value="' +
+        esc(limit) + '" aria-label="Voltage drop limit in volts"> V</label></div>';
+    if (!rows.length) {
+        return html + '<p class="muted">Enter a load or protection (fuse or PDM channel limit) on a wire in the cut list to check its size. ' +
+            'Add the length too to check the voltage drop.</p>';
+    }
+    html += '<div class="table-scroll"><table class="event-table data-table build-elec"><thead><tr><th>Circuit</th><th>Wire</th><th>Gauge</th><th class="num">Length (m)</th>' +
+        '<th class="num">Load (A)</th><th class="num">Protection (A)</th><th class="num">Carries (A)</th><th class="num">Drop (V)</th><th>Result</th></tr></thead><tbody>' +
+        rows.map(function (r) {
+            var w = r.wire, d = harnessWireData(state.model, w.key), bad = r.problems.some(function (p) { return p.severity === 'error'; });
+            var result = r.problems.length ? r.problems.map(function (p) { return markerHtml([p]) + ' ' + esc(p.message); }).join('<br>')
+                : '<span class="build-ok">OK</span>' + (r.suggestFuse && r.protection === null ? ' <span class="hint">— a ' + r.suggestFuse + ' A fuse suits it</span>' : '');
+            return '<tr' + (bad ? ' class="build-problem"' : '') + '><td>' + esc(d.circuit || '') + '</td><td>' + buildEndHtml(w.from, forPdf) + ' → ' + buildEndHtml(w.to, forPdf) +
+                '</td><td>' + esc(r.spec.gaugeLabel || '?') + '</td><td class="num">' + num(r.length, 2) + '</td><td class="num">' + num(r.load, 1) + '</td><td class="num">' +
+                num(r.protection, 1) + '</td><td class="num">' + num(r.ampacity, 1) + '</td><td class="num">' + num(r.dropV, 2) + '</td><td class="build-result">' + result + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    if (!forPdf) {
+        var table = hwAmpacityTable(state.model);
+        html += '<details class="build-ampacity"><summary class="hint">Current each wire size carries (A)</summary><p class="hint">Typical continuous current for 150 °C wire ' +
+            '(M22759/32, /16) in a bundle. Use less for big bundles and hot places (engine bay, near the exhaust). Drop uses copper at 20 °C, one way along the wire.</p>' +
+            '<div class="build-bar">' + HW_AWG_LIST.map(function (n) {
+                return '<label class="hint">' + n + ' AWG <input type="number" class="text-input build-amps" min="0" step="any" data-elec="awg:' + n + '" value="' + esc(table[n]) +
+                    '" aria-label="Current for ' + n + ' AWG"></label>';
+            }).join('') + '</div></details>';
+    }
+    return html;
 }
 
 function buildBomHtml(bom) {
@@ -1686,14 +1754,15 @@ function buildBomHtml(bom) {
     if (bom.unnamed.connectors) notes.push(bom.unnamed.connectors + ' connector' + (bom.unnamed.connectors === 1 ? ' has' : 's have') + ' no part number');
     if (bom.unnamed.terminals) notes.push(bom.unnamed.terminals + ' wired cavit' + (bom.unnamed.terminals === 1 ? 'y has' : 'ies have') + ' no terminal part number');
     return table('Connectors', bom.connectors) + table('Boots', bom.boots) + table('Splices', bom.splices) + table('Terminals', bom.terminals) +
-        table('Cavity plugs', bom.plugs) + table('Wire ends', bom.ends) + table('Wire', bom.wire, true) +
+        table('Wire seals', bom.seals) + table('Cavity plugs', bom.plugs) + table('Secondary locks', bom.locks) + table('Wire ends', bom.ends) + table('Wire', bom.wire, true) +
         (notes.length ? '<p class="hint">Not counted: ' + esc(notes.join('; ')) + '.</p>' : '');
 }
 
 function buildSummaryText(wires) {
     var withLen = wires.filter(function (w) { return w.length !== null; }).length, problems = wires.filter(function (w) { return w.problem; }).length;
+    var numbered = wires.filter(function (w) { return harnessText(harnessWireData(state.model, w.key).circuit); }).length;
     return wires.length + ' wires · ' + (withLen ? withLen + ' with a length' : 'no lengths entered (optional)') +
-        (problems ? ' · ' + problems + ' to check' : '');
+        (numbered ? ' · ' + numbered + ' numbered' : '') + (problems ? ' · ' + problems + ' to check' : '');
 }
 
 function renderBuild() {
@@ -1703,20 +1772,33 @@ function renderBuild() {
     el.innerHTML = '<div class="build-bar"><span id="build-summary" class="hint">' + esc(buildSummaryText(wires)) + '</span><span class="spacer"></span>' +
         '<label class="hint">Length unit <select id="build-unit" aria-label="Length unit">' + HB_LENGTH_UNITS.map(function (u) {
             return '<option' + (u === unit ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select></label>' +
+        '<button class="btn btn-small btn-secondary" id="build-number" title="Give every wire without a circuit number the next number, in this order">Number wires</button>' +
         '<button class="btn btn-small btn-secondary" id="build-cut-csv">Download cut list (.csv)</button>' +
         '<button class="btn btn-small btn-secondary" id="build-bom-csv">Download BOM (.csv)</button></div>' +
         '<h3>Cut list</h3>' + (wires.length ? buildCutListHtml(wires, false) : '<p class="muted">No wires yet.</p>') +
+        '<h3 class="build-bom-head">Wire sizes and fuses</h3><div id="build-elec">' + buildElectricalHtml(wires, false) + '</div>' +
         '<h3 class="build-bom-head">Bill of materials</h3><div id="build-bom">' + buildBomHtml(harnessBom(state.model, wires)) + '</div>';
 }
 
 $('build').addEventListener('input', function (e) {
     var t = e.target;
-    if (!t.classList.contains('build-length')) return;
-    harnessSetLength(state.model, t.getAttribute('data-key'), t.value);
+    if (t.classList.contains('build-length')) harnessSetLength(state.model, t.getAttribute('data-key'), t.value);
+    else if (t.hasAttribute('data-wire-field')) harnessSetWireData(state.model, t.getAttribute('data-key'), t.getAttribute('data-wire-field'), t.value);
+    else if (t.hasAttribute('data-elec')) harnessSetElectrical(state.model, t.getAttribute('data-elec'), t.value);
+    else return;
     setDirty(true);
     var wires = buildWires();
     $('build-summary').textContent = buildSummaryText(wires);
     $('build-bom').innerHTML = buildBomHtml(harnessBom(state.model, wires));
+    scheduleChecks();
+});
+// The sizes table is rebuilt when an entry is finished, not on each key, so the field being typed in keeps its place.
+$('build').addEventListener('focusout', function (e) {
+    var t = e.target;
+    if (!t.classList || !(t.classList.contains('build-length') || t.hasAttribute('data-wire-field') || t.hasAttribute('data-elec'))) return;
+    var focus = e.relatedTarget && $('build-elec').contains(e.relatedTarget) ? e.relatedTarget.getAttribute('data-elec') : null;
+    $('build-elec').innerHTML = buildElectricalHtml(buildWires(), false);
+    if (focus) { var again = $('build-elec').querySelector('[data-elec="' + focus + '"]'); if (again) again.focus(); }
 });
 $('build').addEventListener('change', function (e) {
     if (e.target.id !== 'build-unit') return;
@@ -1727,7 +1809,12 @@ $('build').addEventListener('change', function (e) {
 $('build').addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!b) return;
-    if (b.id === 'build-cut-csv') downloadFile(harnessCutListCsv(state.model, buildWires()), 'text/csv', ' cut list.csv');
+    if (b.id === 'build-number') {
+        var n = harnessNumberWires(state.model, buildWires());
+        if (n) { setDirty(true); renderBuild(); scheduleChecks(); }
+        setStatus(n ? 'Numbered ' + n + ' wire' + (n === 1 ? '' : 's') + '.' : 'Every wire already has a circuit number.');
+        setTimeout(function () { setStatus(''); }, 4000);
+    } else if (b.id === 'build-cut-csv') downloadFile(harnessCutListCsv(state.model, buildWires()), 'text/csv', ' cut list.csv');
     else if (b.id === 'build-bom-csv') downloadFile(harnessBomCsv(state.model, harnessBom(state.model, buildWires())), 'text/csv', ' BOM.csv');
     else if (b.hasAttribute('data-build-goto')) gotoEndpoint(b.getAttribute('data-build-goto'));
 });
@@ -1952,6 +2039,13 @@ function revisionsDiffHtml(forPdf) {
         html += '<h3>' + g[1] + '</h3>' + revAddedRemovedHtml(x.removed, g[0], false) + revAddedRemovedHtml(x.added, g[0], true) +
             x.changed.map(function (e) { return revBlockHtml(e, g[0], forPdf); }).join('');
     });
+    if (d.wireData && d.wireData.length) {
+        var blank = function (v) { return v === '' ? '<span class="muted">none</span>' : esc(v); };
+        html += '<h3>Circuits, loads and protection</h3>' + prTable(['Wire', 'Value', 'Before', 'After'], d.wireData.map(function (x) {
+            return [esc(x.key.split('||').filter(function (p) { return p.charAt(0) !== '~'; }).map(function (p) { return p.replace(/#\d+$/, ''); }).join(' — ')),
+                esc(x.label), blank(x.before), blank(x.after)];
+        }), 'rev-table');
+    }
     if (d.lengths.length) {
         var unit = state.model.lengthUnit || 'mm';
         var shown = function (mm) { return mm === null ? '<span class="muted">none</span>' : esc(Math.round(mm / HB_UNIT_MM[unit] * 1000) / 1000 + ' ' + unit); };

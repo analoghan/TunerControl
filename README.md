@@ -192,8 +192,11 @@ Design and check wiring harnesses built around the M1 ECU.
   kept in an optional Cable column; checks for extra or same-colour conductors and for a pair swapped across a mated connector; diagrams draw
   the twist and shield
 - **Cut list & BOM:** one row per wire (both ends, terminals, wire part number and description, function, ends that disagree), and a
-  bill of materials — connectors, boots, splices, terminals, cavity plugs, eyelets and wire per part number; optional wire lengths with
-  totals per wire type; CSV downloads and PDF sections
+  bill of materials — connectors, boots, splices, terminals, wire seals, cavity plugs, secondary locks, eyelet/battery terminal parts and
+  wire per part number; optional wire lengths with totals per wire type; CSV downloads and PDF sections
+- **Wire size, circuits and fuses:** gauge and colour read from the part number (M22759, M27500) or description, with a check that the two
+  agree; circuit numbers (auto-numbering, duplicates flagged); per-wire load and fuse/PDM limit checked against what the gauge carries, the
+  125 % fuse rule and the voltage drop over the wire's length, with the gauge or fuse to use
 - **Pinout sheets:** a printed page per connector (pictures, parts, and per cavity the function, wire with a colour swatch, part number,
   terminal and where it goes, both ways and through splices) plus a splice page; from the connector editor or Export PDF
 - **Revision compare:** any two revisions, or a revision against what's open: connectors and splices added, removed or renamed,
@@ -317,7 +320,8 @@ m1-config/                  — M1 Config Viewer (.m1pkg import, tune history, c
                               (the stored-tune picker the analysis tools use), worker.js
 
 harness/                    — Harness Builder: harness-model.js, harness-build.js (cut list, BOM), harness-cable.js (cables), harness-pinout.js,
-                              harness-diff.js (revision compare), harness-diagram.js, harness-system.js, harness-can.js,
+                              harness-diff.js (revision compare), harness-wire.js (gauge, circuits, load and fuse checks),
+                              harness-diagram.js, harness-system.js, harness-can.js,
                               harness-tune.js, harness-store.js
 
 car-config/                 — Car Config: zestek-config.js (.zscp), isolator-config.js (CANisolator settings), dash-map.js
@@ -396,6 +400,8 @@ node tests/test-knock-profile.js          # Knock Noise Profile: humps, noise vs
 node tests/test-car-config.js             # Car Config: parsing, bit numbering, cross-checks, planner, compare, log check, DBC,
                                           #   settings copies, bus check, button test, harness check
 node tests/test-car-config-ui.js          # Car Config page end to end in Node (stand-in DOM, in-memory storage, fake config tool)
+node tests/test-harness-wire.js           # Harness Builder: gauge/colour from part numbers, circuit numbers, load/fuse/voltage drop,
+                                          #   seals, plugs, locks and end parts on the BOM
 ```
 
 The other `tests/test-*.js` files run in the browser suite only.

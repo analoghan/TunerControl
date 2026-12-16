@@ -9,8 +9,11 @@
  *   wire.rows are the model's records that describe the wire (its cavity and/or splice rows).
  *   key identifies the wire for its optional length (model.wireLengths[key]); it is the two ends' names, sorted.
  *   problem: '' or why the row needs a look (the two ends list different wires, the other end is missing…).
- * harnessBom(model, wires) → { connectors, boots, splices, terminals, plugs, ends, wire } — each a list of
+ * harnessBom(model, wires) → { connectors, boots, splices, terminals, seals, plugs, locks, ends, wire } — each a list of
  *   { part, count, used: [block ids], … }; wire entries add { length, missingLengths }.
+ *   seals: the connector's wire seal (connector.seal) once per wired cavity; plugs: connector.plug once per empty cavity (or, without one,
+ *   the part named on a "Sealing Pin" / "Plug" row); locks: connector.lock once per connector; ends: model.wireData[key].endPart for a wire
+ *   that ends at an eyelet or the battery, else the kind of end. unnamed counts what has no part number (connectors, terminals, seals, plugs).
  * Wire lengths are optional: model.wireLengths = { key: millimetres }, shown and entered in model.lengthUnit ('mm' default; see
  * harnessSetLength). Nothing needs them; wire.length and the BOM totals are in model.lengthUnit.
  */
@@ -157,15 +160,21 @@ function harnessBom(model, wires) {
             list: function () { return list.sort(function (a, b) { return b.count - a.count || a.part.localeCompare(b.part); }); }
         };
     }
-    var connectors = tally(), boots = tally(), splices = tally(), terminals = tally(), plugs = tally(), ends = tally(), wire = tally();
+    var connectors = tally(), boots = tally(), splices = tally(), terminals = tally(), seals = tally(), plugs = tally(), locks = tally(),
+        ends = tally(), wire = tally();
     var unnamed = { connectors: 0, terminals: 0 };
     model.connectors.forEach(function (c) {
         var part = hbPart(c.connector);
         if (part) connectors.add(part, c.id); else unnamed.connectors++;
         boots.add(hbPart(c.boot), c.id);
+        locks.add(hbPart(c.lock), c.id);
+        var seal = hbPart(c.seal), plug = hbPart(c.plug);
         c.pins.forEach(function (p) {
             if (harnessHasWire(p)) {
                 if (hbPart(p.terminal)) terminals.add(hbPart(p.terminal), c.id); else unnamed.terminals++;
+                seals.add(seal, c.id);
+            } else if (plug && harnessText(p.cavity)) {
+                plugs.add(plug, c.id);
             } else if (/seal|plug/i.test(harnessText(p.wirePn) + ' ' + harnessText(p.wire))) {
                 plugs.add(hbPart(p.wirePn) || hbPart(p.wire), c.id);
             }
@@ -176,15 +185,18 @@ function harnessBom(model, wires) {
         boots.add(hbPart(s.boot), s.id);
     });
     wires.forEach(function (w) {
-        if (w.to.kind === 'terminal' && w.to.terminal !== 'Unterminated' && w.to.terminal !== 'Device') ends.add(w.to.terminal === 'Eyelet' ? 'Eyelet (ring terminal)' : w.to.terminal, w.from.block);
+        if (w.to.kind === 'terminal' && w.to.terminal !== 'Unterminated' && w.to.terminal !== 'Device') {
+            var endPart = hbPart(((model.wireData || {})[w.key] || {}).endPart);
+            ends.add(endPart || (w.to.terminal === 'Eyelet' ? 'Eyelet (ring terminal, part not given)' : w.to.terminal + ' (part not given)'), w.from.block);
+        }
         var part = w.wirePn ? w.wirePn + (w.wire ? ' — ' + w.wire : '') : (w.wire || 'Wire (not described)');
         var row = wire.add(part, w.from.block, { mm: 0, missingLengths: 0 });
         var mm = parseFloat((model.wireLengths || {})[w.key]);
         if (isFinite(mm) && mm > 0) row.mm += mm; else row.missingLengths++;
     });
     wire.list().forEach(function (x) { x.length = hbShown(model, x.mm); delete x.mm; });
-    return { connectors: connectors.list(), boots: boots.list(), splices: splices.list(), terminals: terminals.list(), plugs: plugs.list(),
-             ends: ends.list(), wire: wire.list(), unnamed: unnamed, lengthUnit: model.lengthUnit || 'mm' };
+    return { connectors: connectors.list(), boots: boots.list(), splices: splices.list(), terminals: terminals.list(), seals: seals.list(),
+             plugs: plugs.list(), locks: locks.list(), ends: ends.list(), wire: wire.list(), unnamed: unnamed, lengthUnit: model.lengthUnit || 'mm' };
 }
 
 /** CSV text (RFC 4180 quoting) from a header row and rows. */
@@ -195,10 +207,14 @@ function hbCsv(header, rows) {
 
 function harnessCutListCsv(model, wires) {
     var unit = model.lengthUnit || 'mm';
-    return hbCsv(['#', 'From', 'From terminal', 'To', 'To terminal', 'Wire part number', 'Wire', 'Cable', 'Function', 'Length (' + unit + ')', 'Note'],
+    var spec = typeof hwSpec === 'function' ? hwSpec : function () { return { gaugeLabel: '' }; };
+    return hbCsv(['#', 'Circuit', 'From', 'From terminal', 'To', 'To terminal', 'End part', 'Wire part number', 'Wire', 'Gauge', 'Cable', 'Function',
+                  'Length (' + unit + ')', 'Load (A)', 'Protection (A)', 'Note'],
         (wires || harnessCutList(model)).map(function (w, i) {
-            return [i + 1, w.from.label, w.from.terminal, w.to.label, w.to.kind === 'terminal' ? '' : w.to.terminal, w.wirePn, w.wire, w.cableName || '',
-                    w.function, w.length === null ? '' : w.length, w.problem];
+            var d = (model.wireData || {})[w.key] || {};
+            return [i + 1, d.circuit || '', w.from.label, w.from.terminal, w.to.label, w.to.kind === 'terminal' ? '' : w.to.terminal,
+                    w.to.kind === 'terminal' ? d.endPart || '' : '', w.wirePn, w.wire, spec(w.wirePn, w.wire).gaugeLabel, w.cableName || '',
+                    w.function, w.length === null ? '' : w.length, d.load || '', d.protection || '', w.problem];
         }));
 }
 
@@ -211,7 +227,9 @@ function harnessBomCsv(model, bom) {
     section('Boot', bom.boots, plain);
     section('Splice', bom.splices, plain);
     section('Terminal', bom.terminals, plain);
+    section('Wire seal', bom.seals, plain);
     section('Cavity plug', bom.plugs, plain);
+    section('Secondary lock', bom.locks, plain);
     section('Wire end', bom.ends, plain);
     section('Wire', bom.wire, function (x) {
         return [x.part, x.count, x.length ? +x.length.toFixed(3) + ' ' + unit + (x.missingLengths ? ' (' + x.missingLengths + ' without a length)' : '') : '', x.used.join(' ')];

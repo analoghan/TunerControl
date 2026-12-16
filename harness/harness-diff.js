@@ -4,6 +4,7 @@
  * harnessDiff(before, after) → {
  *   connectors: { added: [block], removed: [block], changed: [entry], followRename },   splices: the same,
  *   lengths: [{ key, before, after }]   wire lengths in millimetres (null = none); keys are cut-list keys (harness-build.js)
+ *   wireData: [{ key, field, label, before, after }]   circuit numbers, loads, protection, end parts (harness-wire.js; '' = none)
  *   lengthUnit: { before, after },  counts: { …see harnessDiffSummary }, same: true when nothing differs }
  * entry = { id, before, after (blocks), renamedFrom: old id | null, fields: [change], rows: [row], images: { added, removed },
  *           followRename: number of this block's connections that only changed because another connector or splice was renamed }
@@ -17,7 +18,9 @@
  */
 
 var HDIFF_CONNECTOR_FIELDS = [['title', 'Title'], ['sheet', 'Sheet'], ['connector', 'Connector'], ['boot', 'Boot'],
-    ['mateConn', 'Mate connector'], ['matePin', 'Mate pin'], ['notes', 'Notes'], ['chassisFunction', 'Chassis Function column']];
+    ['mateConn', 'Mate connector'], ['matePin', 'Mate pin'], ['notes', 'Notes'], ['chassisFunction', 'Chassis Function column'],
+    ['seal', 'Wire seal'], ['plug', 'Cavity plug'], ['lock', 'Secondary lock']];
+var HDIFF_WIRE_DATA = [['circuit', 'Circuit'], ['load', 'Load (A)'], ['protection', 'Protection (A)'], ['endPart', 'End part']];
 var HDIFF_SPLICE_FIELDS = [['sheet', 'Sheet'], ['type', 'Splice type'], ['boot', 'Boot'], ['notes', 'Notes']];
 var HDIFF_PIN_FIELDS = HARNESS_PIN_FIELDS.concat('chassis', 'cable');
 var HDIFF_WIRE_FIELDS = HARNESS_WIRE_FIELDS.concat('cable');
@@ -165,6 +168,19 @@ function harnessDiff(before, after) {
         var x = k in lb ? +lb[k] : null, y = k in la ? +la[k] : null;
         if (x !== y) out.lengths.push({ key: k, before: x, after: y });
     });
+    // Circuit numbers, loads, protection and end parts (harness-wire.js), keyed like the lengths.
+    out.wireData = [];
+    var db = {}, da = after.wireData || {};
+    Object.keys(before.wireData || {}).forEach(function (k) {
+        var parts = k.split('||').map(renamer);
+        db[parts[0] < parts[1] ? parts[0] + '||' + parts[1] : parts[1] + '||' + parts[0]] = before.wireData[k];
+    });
+    Object.keys(db).concat(Object.keys(da).filter(function (k) { return !(k in db); })).forEach(function (k) {
+        HDIFF_WIRE_DATA.forEach(function (f) {
+            var x = hdiffValue((db[k] || {})[f[0]]), y = hdiffValue((da[k] || {})[f[0]]);
+            if (x !== y) out.wireData.push({ key: k, field: f[0], label: f[1], before: x, after: y });
+        });
+    });
     var c = out.counts = { connectorsAdded: out.connectors.added.length, connectorsRemoved: out.connectors.removed.length,
         connectorsRenamed: out.connectors.changed.filter(function (e) { return e.renamedFrom; }).length,
         splicesAdded: out.splices.added.length, splicesRemoved: out.splices.removed.length,
@@ -172,7 +188,7 @@ function harnessDiff(before, after) {
         blocksChanged: out.connectors.changed.length + out.splices.changed.length,
         detailsChanged: out.connectors.changed.concat(out.splices.changed).filter(function (e) {
             return e.fields.length || e.images.added || e.images.removed; }).length,
-        rowsAdded: 0, rowsRemoved: 0, rowsChanged: 0, rewired: 0, lengths: out.lengths.length,
+        rowsAdded: 0, rowsRemoved: 0, rowsChanged: 0, rewired: 0, lengths: out.lengths.length, wireData: out.wireData.length,
         followRename: out.connectors.followRename + out.splices.followRename };
     out.connectors.changed.concat(out.splices.changed).forEach(function (e) {
         e.rows.forEach(function (r) {
@@ -180,7 +196,7 @@ function harnessDiff(before, after) {
             if (r.rewired) c.rewired++;
         });
     });
-    out.same = !c.connectorsAdded && !c.connectorsRemoved && !c.splicesAdded && !c.splicesRemoved && !c.blocksChanged && !c.lengths &&
+    out.same = !c.connectorsAdded && !c.connectorsRemoved && !c.splicesAdded && !c.splicesRemoved && !c.blocksChanged && !c.lengths && !c.wireData &&
         out.lengthUnit.before === out.lengthUnit.after;
     return out;
 }
@@ -202,6 +218,7 @@ function harnessDiffSummary(diff) {
         c.rowsAdded && n(c.rowsAdded, 'row', 'rows') + ' added', c.rowsRemoved && n(c.rowsRemoved, 'row', 'rows') + ' removed']);
     if (rows) parts.push(rows);
     if (c.lengths) parts.push(n(c.lengths, 'wire length', 'wire lengths') + ' changed');
+    if (c.wireData) parts.push(n(c.wireData, 'circuit, load or protection value', 'circuit, load or protection values') + ' changed');
     if (diff.lengthUnit.before !== diff.lengthUnit.after) parts.push('length unit ' + diff.lengthUnit.before + ' → ' + diff.lengthUnit.after);
     if (c.detailsChanged) parts.push('details or pictures changed on ' + n(c.detailsChanged, 'connector or splice', 'connectors or splices'));
     return parts.length ? parts.join(' · ') : 'No differences.';

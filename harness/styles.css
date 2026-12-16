@@ -178,6 +178,13 @@ tr.issue-row li.issue-warning .issue-text { color: #ffb74d; }
 .build-bar .spacer { flex: 1; }
 .build-bar select { margin-left: 6px; }
 .build-table .build-length { width: 80px; padding: 2px 6px; text-align: right; }
+.build-table .build-circuit { width: 70px; padding: 2px 6px; }
+.build-table .build-endpart { width: 150px; padding: 2px 6px; }
+.build-amps { width: 64px; padding: 2px 6px; text-align: right; }
+.build-elec td.build-result { white-space: normal; min-width: 280px; }
+.build-ok { color: #4caf50; font-weight: 600; }
+.build-ampacity { margin: 8px 0 4px; }
+.build-ampacity .build-bar label { white-space: nowrap; }
 .build-table td { white-space: nowrap; }
 .build-table tr.build-problem td { background: rgba(255,152,0,0.06); }
 #build h3 { font-size: 0.95rem; color: #fff; margin: 16px 0 6px; }

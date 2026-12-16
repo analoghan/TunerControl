@@ -5,6 +5,8 @@
  * Model (plain JSON, stored as-is):
  *   { name, sheets: [{ name, kind: 'connectors' | 'splices' }],
  *     connectors: [{ id, title, sheet, connector, boot, mateConn, matePin, notes, columns, chassisFunction (show that column),
+ *                    seal, plug, lock (optional part numbers for the BOM: wire seal per wired cavity, cavity plug per empty one,
+ *                    secondary lock / wedgelock per connector),
  *                    pins: [{ cavity, terminal, wirePn, wire, function, note, remote, chassis, cable }] }],
  *     splices:    [{ id, sheet, type, boot, notes, columns,
  *                    wires: [{ end, wirePn, wire, function }] }] }
@@ -15,7 +17,7 @@
  * Workbook layout (one block per connector or splice, blank rows between blocks):
  *   <title>
  *   CONNECTOR | <part>          (or SPLICE | <type>)
- *   BOOT | …, MATE CONN | …, MATE PIN | …, NOTES | …
+ *   BOOT | …, MATE CONN | …, MATE PIN | …, NOTES | …  (and WIRE SEAL | …, CAVITY PLUG | …, WEDGELOCK | … when given)
  *   Location | Pin | Conductor Part Number | Conductor Description | ECU Function | <note column> |
  *     Remote Connection [| Chassis Function]           (splices: Location | Part Number | Description | Function)
  *   The first seven pin columns are read by position (headings may differ); Chassis Function by its heading, anywhere
@@ -38,7 +40,9 @@ var HARNESS_CABLE_COLUMN = 'Cable';
 var HARNESS_WIRE_FIELDS = ['end', 'wirePn', 'wire', 'function'];
 var HARNESS_WIRE_COLUMNS = ['Location', 'Conductor Part Number', 'Conductor Description', 'Function'];
 var HARNESS_HEADER_FIELDS = { CONNECTOR: 'connector', SPLICE: 'type', BOOT: 'boot', 'MATE CONN': 'mateConn',
-    'MATE PIN': 'matePin', NOTES: 'notes' };
+    'MATE PIN': 'matePin', NOTES: 'notes', 'WIRE SEAL': 'seal', 'CAVITY PLUG': 'plug', WEDGELOCK: 'lock' };
+/** Connector header rows written only when they have a value (older workbooks don't have them). */
+var HARNESS_OPTIONAL_HEADERS = [['WIRE SEAL', 'seal'], ['CAVITY PLUG', 'plug'], ['WEDGELOCK', 'lock']];
 
 /** Remote values that mean "no connection". */
 var HARNESS_NO_REMOTE = /^(|n\/a|na|none|empty|-|unused|not used|open)$/i;
@@ -276,7 +280,8 @@ function harnessToWorkbook(model, imageData) {
         }
         sheet.connectors.forEach(function (c) {
             block(c.title || c.id, [['CONNECTOR', c.connector], ['BOOT', c.boot], ['MATE CONN', c.mateConn],
-                ['MATE PIN', c.matePin], ['NOTES', c.notes]], harnessPinColumns(c, harnessPinExportFields(c)), c.pins, harnessPinExportFields(c), c.images);
+                ['MATE PIN', c.matePin], ['NOTES', c.notes]].concat(HARNESS_OPTIONAL_HEADERS.filter(function (h) { return harnessText(c[h[1]]); })
+                .map(function (h) { return [h[0], c[h[1]]]; })), harnessPinColumns(c, harnessPinExportFields(c)), c.pins, harnessPinExportFields(c), c.images);
         });
         sheet.splices.forEach(function (s) {
             block(s.id, [['SPLICE', s.type], ['BOOT', s.boot], ['NOTES', s.notes]],

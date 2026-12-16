@@ -80,7 +80,7 @@ describe('Harness — BOM and optional lengths', function () {
     assert.equal(q(b.terminals, 'SSC-N'), 3);
     assert.equal(q(b.terminals, '0462-201'), 3);
     assert.equal(q(b.plugs, 'Sealing Pin'), 1);
-    assert.equal(q(b.ends, 'Eyelet (ring terminal)'), 1);
+    assert.equal(q(b.ends, 'Eyelet (ring terminal, part not given)'), 1, 'until the wire is given an end part (harness-wire.js)');
     assert.equal(q(b.wire, 'M22759-22-0 — 22 AWG Black'), 3, 'ECU.2, SENS.2 and SPL.GND–SPL.B');
   });
 
@@ -112,7 +112,7 @@ describe('Harness — BOM and optional lengths', function () {
     m.connectors[1].pins[0].remote = 'M142.A.1';
     assert.equal(hbByFrom(harnessCutList(m), 'M142.A.1')[0].length, 300);
     var csv = harnessCutListCsv(m);
-    assert.equal(csv.split('\r\n')[0], '#,From,From terminal,To,To terminal,Wire part number,Wire,Cable,Function,Length (mm),Note');
+    assert.equal(csv.split('\r\n')[0], '#,Circuit,From,From terminal,To,To terminal,End part,Wire part number,Wire,Gauge,Cable,Function,Length (mm),Load (A),Protection (A),Note');
     assert.ok(csv.indexOf('"22 AWG White (Shielded 2)"') < 0 && csv.indexOf('Eyelet (engine block)') >= 0);
     assert.equal(hbCsv(['a'], [['x, "y"']]), 'a\r\n"x, ""y"""\r\n');
   });

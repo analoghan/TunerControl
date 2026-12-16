@@ -182,6 +182,9 @@ Location | Pin        | Conductor Part Number | Conductor Description | ECU Func
       <tr><td>Has a wire but no remote connection / has a remote connection but no wire listed</td><td>Fill in the missing column, or clear the row.</td></tr>
       <tr><td>Goes to "…", which is not defined in this harness</td><td>A warning for points outside the harness (ground lugs, vehicle wiring). Fine if intended.</td></tr>
       <tr><td>Cavity appears more than once / name is used more than once</td><td>Rename or remove the duplicate.</td></tr>
+      <tr><td>Part number … is 14 AWG (or red), but the description says …</td><td>The part number and the description disagree. Check which wire is used and correct the other.</td></tr>
+      <tr><td>Circuit number … is also used by …</td><td>Two wires have the same circuit number. Change one in the cut list.</td></tr>
+      <tr><td>… carries about N A; the load is … / Protected at … / Drops … V</td><td>See <a href="#power">Wire sizes and fuses</a>.</td></tr>
     </table>
     <p>Two splices may be chained: a splice can list another splice as one of its ends, as long as both list each other.</p>
 
@@ -339,8 +342,36 @@ Location | Pin        | Conductor Part Number | Conductor Description | ECU Func
       Eyelet, Battery, Device or Unterminated end, and wires that leave the harness, have one end. A row is marked when the two ends list
       different wires (wording such as <em>Shielded 3</em> vs <em>3 Wire Shielded</em> doesn't count), the other end lists no wire, or the
       other end is missing.</p>
-    <p>The bill of materials counts connector housings, boots, splices, terminals (one per wired cavity), cavity plugs (cavities whose wire
-      says <em>Sealing Pin</em> or plug), eyelets and battery terminals, and wire per part number.</p>
+    <p>The bill of materials counts connector housings, boots, splices, terminals (one per wired cavity), wire seals, cavity plugs, secondary
+      locks, eyelets and battery terminals, and wire per part number. Give a connector's <strong>Wire seal</strong>, <strong>Cavity plug</strong>
+      and <strong>Secondary lock (wedgelock)</strong> part numbers in its editor: the seal is counted once per wired cavity, the plug once per
+      empty cavity, the lock once per connector. Without a plug part, cavities whose wire says <em>Sealing Pin</em> or plug are counted by
+      that text. These three are written to the .xlsx as WIRE SEAL, CAVITY PLUG and WEDGELOCK rows under NOTES, only when given. For a wire
+      that ends at an eyelet or the battery, type the terminal's part (e.g. <em>Ring M8 18–14 AWG</em>) in the cut list's
+      <em>Terminal / end part</em> column; until then the BOM says <em>part not given</em>.</p>
+    <p><strong>Gauge</strong> is read from the wire part number (M22759/32-22-9 = 22 AWG, colour code 9 = white; MIL-STD-681 colour digits,
+      base colour first, then stripes; M27500 cable numbers give the size) or from the description (<em>22 AWG White</em>,
+      <em>0.5 mm² Red</em>). The Checks tab warns when the part number and the description disagree on size or colour.</p>
+    <p><strong>Circuit numbers</strong> (for wire markers) go in the cut list's Circuit column. <strong>Number wires</strong> gives every
+      wire without one the next number, in the cut list's order, continuing from the highest number already used. A number used twice is an
+      error on the Checks tab.</p>
+    <h3 id="power">Wire sizes and fuses</h3>
+    <p>For power wires, enter the <strong>Load</strong> (continuous current, A) and the <strong>Protection</strong> (the fuse or the PDM
+      channel's current limit, A) in the cut list. Wires with either are listed under <em>Wire sizes and fuses</em> and checked:</p>
+    <ul>
+      <li>the load is more than the wire size carries — use the size it suggests;</li>
+      <li>the protection is more than the wire carries, so a short could overheat the wire before the fuse opens — use a smaller fuse or
+        heavier wire;</li>
+      <li>the protection is less than 125 % of the load, so it may open in normal use;</li>
+      <li>with a length entered, the voltage drop along the wire is above the limit (0.5 V by default; set the supply voltage and the limit
+        above the table). The drop is one way along that wire at 20 °C — the return path is its own wire.</li>
+    </ul>
+    <p>With a load and no protection, the table suggests the smallest standard fuse of at least 125 % of the load that the wire can carry.
+      The current each size carries is a typical figure for 150 °C wire (M22759) in a bundle — a starting point, not a rating. Lower it under
+      <em>Current each wire size carries</em> for big bundles or hot places; changes are saved with the harness. A wire whose size can't be
+      read is reported instead of checked.</p>
+    <p>Circuit numbers, loads, protection and end parts are saved with the harness revision (Revisions compares them), follow a connector
+      rename, and are not written to the .xlsx — the cut list CSV has them.</p>
     <p><strong>Wire lengths are optional.</strong> Leave them blank or fill in the ones you know; the wire totals add up only the lengths that
       are entered and say how many are missing. Choose the unit (mm, cm, in, ft) — lengths are kept in millimetres, so changing the unit only
       changes how they are shown. Lengths are saved with the harness revision, follow a connector rename, and are not written to the .xlsx.</p>
