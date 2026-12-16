@@ -12,7 +12,7 @@ var state = {
     checks: [], issuesByRow: {}, issuesByBlock: {},
     tab: 'connectors',
     selConnector: null, selSplice: null,
-    tunes: [], tunePkg: null, tuneId: '', resourceNames: {}, show: 'problems',
+    tunes: [], tunePkg: null, tuneId: '', resourceNames: {}, show: 'problems', parts: {},
     openIssues: {},       // 'kind|block|index' → true for rows whose problem details are shown
     diagram: '',          // '' = overview, 'system', 'trace:<key>', or a connector/splice id
     systems: [],          // all harness systems
@@ -284,13 +284,14 @@ function selectTab(tab) {
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    ['connectors', 'splices', 'cables', 'diagram', 'system', 'can', 'checks', 'build', 'revisions', 'tune'].forEach(function (p) { $('panel-' + p).hidden = p !== tab; });
+    ['connectors', 'splices', 'cables', 'diagram', 'system', 'can', 'checks', 'build', 'parts', 'revisions', 'tune'].forEach(function (p) { $('panel-' + p).hidden = p !== tab; });
     if (tab === 'system') renderSystem();
     if (tab === 'connectors' && state.model) renderConnectorEditor();   // CAN pin tags may have changed
     if (tab === 'can') renderCan();
     if (tab === 'checks') renderChecks();
     if (tab === 'cables') renderCables();
     if (tab === 'build') renderBuild();
+    if (tab === 'parts') renderParts();
     if (tab === 'revisions') renderRevisions();
     if (tab === 'diagram') renderDiagram();
     if (tab === 'tune') loadTunes();
@@ -310,6 +311,7 @@ function renderAll() {
     if (state.tab === 'system') renderSystem();
     if (state.tab === 'can') renderCan();
     if (state.tab === 'build') renderBuild();
+    if (state.tab === 'parts') renderParts();
 }
 
 // =========================================================================
@@ -319,7 +321,7 @@ function renderAll() {
 var checkTimer = null;
 
 function runChecks() {
-    state.checks = harnessCheck(state.model).concat(cableIssues(), wireIssues());
+    state.checks = harnessCheck(state.model).concat(cableIssues(), wireIssues(), partIssues());
     state.issuesByRow = {}; state.issuesByBlock = {};
     state.checks.forEach(function (i) {
         if (i.ref) {
@@ -440,10 +442,23 @@ function cableIssues() {
 }
 
 /** Wire size, colour, circuit number and load checks (harness-wire.js), tied to the cavity or splice row they come from. */
-function wireIssues() {
+function recordRefs() {
     var refs = new Map();
     state.model.connectors.forEach(function (c) { c.pins.forEach(function (p, i) { refs.set(p, { kind: 'pin', block: c.id, index: i }); }); });
     state.model.splices.forEach(function (s) { s.wires.forEach(function (w, i) { refs.set(w, { kind: 'wire', block: s.id, index: i }); }); });
+    return refs;
+}
+
+/** Housing and contact checks (harness-parts.js) against the built-in Deutsch data and the parts library. */
+function partIssues() {
+    var refs = recordRefs();
+    return harnessPartChecks(state.model, state.parts).map(function (i) {
+        return { severity: i.severity, where: i.ref ? i.where : i.block, message: i.message, target: null, ref: (i.ref && refs.get(i.ref)) || null, fix: null };
+    });
+}
+
+function wireIssues() {
+    var refs = recordRefs();
     return harnessWireChecks(state.model, harnessCutList(state.model)).map(function (i) {
         return { severity: i.severity, where: i.where, message: i.message, target: null, ref: (i.ref && refs.get(i.ref)) || null, fix: null };
     });
@@ -727,7 +742,7 @@ function renderConnectorEditor() {
         return;
     }
     el.innerHTML = editorHeadHtml(c, 'connector') +
-        fieldsHtml(c, CONNECTOR_FIELDS) +
+        fieldsHtml(c, CONNECTOR_FIELDS) + housingHintHtml(c) +
         '<label class="check-label chassis-toggle" title="A free-text column for what each wire connects to outside this harness">' +
         '<input type="checkbox" id="chassis-toggle"' + (c.chassisFunction ? ' checked' : '') + '> Chassis Function column</label>' +
         imagesHtml(c) + rowsHtml('pin', c, c.pins, connectorFields(c, true), harnessPinColumns(c, connectorFields(c, true))) +
@@ -862,6 +877,10 @@ function wireEditor(containerId, isConnector) {
         } else if (t.hasAttribute('data-block-field') && t.getAttribute('data-block-field') !== 'id') {
             block[t.getAttribute('data-block-field')] = t.value;
             setDirty(true);
+            if (isConnector && /^(connector|mateConn|seal|plug|lock)$/.test(t.getAttribute('data-block-field'))) {
+                if ($('housing-hint')) $('housing-hint').outerHTML = housingHintHtml(block);
+                scheduleChecks();
+            }
             if (t.getAttribute('data-block-field') === 'sheet' || t.getAttribute('data-block-field') === 'title') {
                 isConnector ? renderConnectorList() : renderSpliceList();
             }
@@ -904,6 +923,8 @@ function wireEditor(containerId, isConnector) {
             return;
         }
         if (t.id === 'show-diagram') { showDiagram(block.id); return; }
+        if (t.id === 'housing-fill') { fillFromHousing([block]); return; }
+        if (t.id === 'housing-library') { selectTab('parts'); partsEdit(block.connector, 'housing'); return; }
         if (t.id === 'print-pinout') { printPinouts([block]).catch(function (err) { showError('Could not build the pinout sheet: ' + err.message); }); return; }
         if (t.hasAttribute('data-trace-row')) {
             var tr = recs[parseInt(t.getAttribute('data-trace-row'), 10)];
@@ -2778,7 +2799,187 @@ window.addEventListener('beforeunload', function (e) {
     if (state.dirty) { e.preventDefault(); e.returnValue = ''; }
 });
 
+// =========================================================================
+// Parts (harness-parts.js): Deutsch part numbers decoded, Deutsch contacts, and the user's parts library (resource names 'part|…')
+// =========================================================================
+
+var PART_FIELDS = [['pn', 'Part number'], ['kind', 'Kind'], ['description', 'Description'], ['cavities', 'Cavities'], ['gender', 'Contacts'],
+    ['size', 'Contact size'], ['awgThick', 'Thickest wire (AWG)'], ['awgThin', 'Thinnest wire (AWG)'], ['amps', 'Current (A)'],
+    ['contacts', 'Contacts that fit'], ['seal', 'Wire seal'], ['plug', 'Cavity plug'], ['lock', 'Secondary lock'], ['mate', 'Mating half'], ['notes', 'Notes']];
+var partsSaveTimers = {};
+
+/** Under a connector's fields: what its part number says, and a button to fill the BOM parts from it. */
+function housingHintHtml(c) {
+    var pn = harnessText(c.connector), h = pn ? hpHousing(pn, state.parts) : null;
+    if (!pn) return '<p class="hint housing-hint" id="housing-hint"></p>';
+    if (!h) {
+        return '<p class="hint housing-hint" id="housing-hint">' + esc(pn) + ' isn\u2019t in the parts library. ' +
+            '<button class="link-btn" id="housing-library">Add it</button> to check its contacts and fill in its wedgelock and plugs.</p>';
+    }
+    var fill = hpFill(c, state.parts), names = { lock: 'secondary lock', plug: 'cavity plug', seal: 'wire seal' };
+    var bits = [h.lock && 'secondary lock ' + h.lock, h.plug && 'cavity plug ' + h.plug, h.seal && 'wire seal ' + h.seal, h.mate && 'mates with ' + h.mate]
+        .filter(Boolean);
+    return '<p class="hint housing-hint" id="housing-hint"><strong>' + esc(h.source === 'library' ? 'From your parts library' : 'From the part number') + ':</strong> ' +
+        esc(h.label) + (bits.length ? '. ' + esc(bits.join(', ')) : '') + '.' +
+        (Object.keys(fill).length ? ' <button class="btn btn-small btn-secondary" id="housing-fill">Fill in ' +
+            esc(Object.keys(fill).map(function (k) { return names[k]; }).join(' and ')) + '</button>' : '') + '</p>';
+}
+
+/** Fill empty wedgelock / plug / seal fields of these connectors from their housings. Returns how many fields were filled. */
+function fillFromHousing(blocks) {
+    var n = 0;
+    blocks.forEach(function (c) {
+        var fill = hpFill(c, state.parts);
+        Object.keys(fill).forEach(function (k) { c[k] = fill[k]; n++; });
+    });
+    if (n) { setDirty(true); runChecks(); renderAll(); }
+    setStatus(n ? 'Filled in ' + n + ' part number' + (n === 1 ? '' : 's') + '.' : 'Nothing to fill in.');
+    setTimeout(function () { setStatus(''); }, 4000);
+    return n;
+}
+
+function partsInfoHtml(u) {
+    if (!u.info) return '<span class="status-warning">not known</span>';
+    var src = u.info.source === 'library' ? '<span class="part-src">library</span> ' : '<span class="part-src">Deutsch</span> ';
+    return src + esc(u.info.label);
+}
+
+function partsLibraryRowHtml(key, p) {
+    return '<tr data-part="' + esc(key) + '">' + PART_FIELDS.map(function (f) {
+        var v = p[f[0]] === undefined ? '' : p[f[0]];
+        if (f[0] === 'kind') {
+            return '<td><select class="cell-input" data-part-field="kind" aria-label="Kind">' + ['housing', 'contact'].map(function (k) {
+                return '<option' + (v === k ? ' selected' : '') + '>' + k + '</option>'; }).join('') + '</select></td>';
+        }
+        if (f[0] === 'gender') {
+            return '<td><select class="cell-input" data-part-field="gender" aria-label="Contacts">' + [['', '—'], ['pin', 'pin'], ['socket', 'socket']].map(function (k) {
+                return '<option value="' + k[0] + '"' + (v === k[0] ? ' selected' : '') + '>' + k[1] + '</option>'; }).join('') + '</select></td>';
+        }
+        return '<td><input type="text" class="cell-input part-' + f[0] + '" data-part-field="' + f[0] + '" value="' + esc(v) + '" aria-label="' + esc(f[1]) + '"></td>';
+    }).join('') + '<td><button class="btn btn-small btn-danger" data-part-remove="' + esc(key) + '" aria-label="Remove ' + esc(p.pn) + '">Remove</button></td></tr>';
+}
+
+function renderParts() {
+    var el = $('parts');
+    if (!state.model) { el.innerHTML = ''; return; }
+    var used = harnessPartsUsed(state.model, state.parts), unknown = used.filter(function (u) { return !u.info; }).length;
+    $('count-parts').textContent = unknown ? unknown + ' unknown' : '';
+    var keys = Object.keys(state.parts).sort();
+    var html = '<div class="build-bar"><span class="hint">' + used.length + ' parts · ' + (unknown ? unknown + ' not known' : 'all known') + '</span><span class="spacer"></span>' +
+        '<button class="btn btn-small btn-secondary" id="parts-fill-all" title="Fill in empty secondary lock, cavity plug and wire seal fields of every connector from its housing">' +
+        'Fill in locks and plugs</button></div>' +
+        '<h3>In this harness</h3><div class="table-scroll"><table class="event-table data-table parts-table"><thead><tr><th>Part</th><th>Kind</th><th class="num">Uses</th>' +
+        '<th>What it is</th><th>Used in</th><th></th></tr></thead><tbody>' + used.map(function (u) {
+            var where = u.used.slice(0, 8).join(', ') + (u.used.length > 8 ? ' and ' + (u.used.length - 8) + ' more' : '');
+            var act = u.info && u.info.source === 'library' ? '<button class="btn btn-small btn-secondary" data-part-edit="' + esc(u.pn) + '" data-part-kind="' + u.kind + '">Edit</button>'
+                : '<button class="btn btn-small btn-secondary" data-part-edit="' + esc(u.pn) + '" data-part-kind="' + u.kind + '">' + (u.info ? 'Override' : 'Add to library') + '</button>';
+            return '<tr><td class="param-name">' + esc(u.pn) + '</td><td>' + u.kind + '</td><td class="num">' + u.count + '</td><td>' + partsInfoHtml(u) +
+                '</td><td class="hint">' + esc(where) + '</td><td>' + act + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    html += '<h3>Your parts library</h3><p class="hint">Shared by every harness' + (hsBackend === 'memory' ? ' — <strong>not saved</strong>: this page has no storage' : '') +
+        '. Wire range is AWG, thickest first (e.g. 16 and 20 for 16–20 AWG). <em>Contacts that fit</em> is a comma-separated list of part numbers. ' +
+        'An entry for a Deutsch part number replaces what its number says.</p>' +
+        (keys.length ? '<div class="table-scroll"><table class="event-table data-table edit-table parts-lib"><thead><tr>' +
+            PART_FIELDS.map(function (f) { return '<th>' + esc(f[1]) + '</th>'; }).join('') + '<th></th></tr></thead><tbody>' +
+            keys.map(function (k) { return partsLibraryRowHtml(k, state.parts[k]); }).join('') + '</tbody></table></div>' : '<p class="muted">No parts yet.</p>') +
+        '<div class="build-bar"><input type="text" class="text-input" id="parts-new" placeholder="Part number" aria-label="New part number">' +
+        '<select id="parts-new-kind" aria-label="Kind of part"><option>housing</option><option>contact</option></select>' +
+        '<button class="btn btn-small btn-secondary" id="parts-add">Add part</button></div>';
+    html += '<details class="parts-ref"><summary class="hint">Deutsch reference (built in)</summary><p class="hint">Housings: &lt;series&gt;&lt;04 receptacle | 06 plug&gt;-&lt;count&gt;&lt;P pins | S sockets&gt;[key][-modifier], ' +
+        'e.g. DTM06-4S-E007. Wedgelock and sealing plug by series; mating half = same series, count and key, other gender.</p>' +
+        prTable(['Series', 'Contact size', 'Wire', 'Current', 'Counts', 'Wedgelock', 'Sealing plug'], Object.keys(HP_SERIES).map(function (k) {
+            var s = HP_SERIES[k];
+            return [k, s.size, s.awgThick + '–' + s.awgThin + ' AWG', s.amps + ' A', s.counts.join(', '), s.lock + 'nP / ' + s.lock + 'nS', s.plug];
+        }), 'parts-ref-table') +
+        prTable(['Contact', 'Kind', 'Size', 'Wire', 'Plating', 'Form'], HP_CONTACTS.map(function (c) {
+            return [c[0], c[1], c[2], (c[3] === c[4] ? c[3] : c[3] + '–' + c[4]) + ' AWG', c[5], c[6]];
+        }), 'parts-ref-table') + '</details>';
+    el.innerHTML = html;
+}
+
+/** Add `pn` to the library (if it isn't there) and put the cursor in its row. */
+function partsEdit(pn, kind) {
+    var key = hpKey(pn);
+    if (!key) return;
+    if (!state.parts[key]) {
+        var seed = { pn: harnessText(pn), kind: kind || 'housing' };
+        var d = kind === 'contact' ? hpContact(pn, null) : hpDeutsch(pn);   // start an override from what the number says
+        if (d) {
+            seed.cavities = d.cavities ? String(d.cavities) : ''; seed.gender = d.gender || ''; seed.size = d.size || '';
+            seed.awgThick = d.awgThick === null || d.awgThick === undefined ? '' : String(d.awgThick);
+            seed.awgThin = d.awgThin === null || d.awgThin === undefined ? '' : String(d.awgThin);
+            if (d.amps) seed.amps = String(d.amps);
+            ['lock', 'plug', 'seal', 'mate'].forEach(function (f) { if (d[f]) seed[f] = d[f]; });
+        }
+        state.parts[key] = seed;
+        hpSavePart(key, seed).catch(function (err) { showError('Could not save the part: ' + err.message); });
+    }
+    renderParts();
+    var row = $('parts').querySelector('tr[data-part="' + key.replace(/"/g, '\\"') + '"] input[data-part-field="description"]');
+    if (row) row.focus();
+}
+
+function partsChanged() {
+    runChecks();
+    if (state.tab === 'connectors') renderConnectorEditor();
+}
+
+$('parts').addEventListener('input', function (e) {
+    var t = e.target, tr = t.closest && t.closest('tr[data-part]');
+    if (!tr || !t.hasAttribute('data-part-field')) return;
+    var key = tr.getAttribute('data-part'), p = state.parts[key], f = t.getAttribute('data-part-field');
+    if (!p) return;
+    p[f] = t.value;
+    if (f === 'pn') return;   // renamed on change
+    clearTimeout(partsSaveTimers[key]);
+    partsSaveTimers[key] = setTimeout(function () {
+        hpSavePart(key, p).catch(function (err) { showError('Could not save the part: ' + err.message); });
+        partsChanged();
+    }, 400);
+});
+$('parts').addEventListener('change', function (e) {
+    var t = e.target, tr = t.closest && t.closest('tr[data-part]');
+    if (!tr || t.getAttribute('data-part-field') !== 'pn') {
+        if (tr && t.tagName === 'SELECT') { var k0 = tr.getAttribute('data-part'); hpSavePart(k0, state.parts[k0]); partsChanged(); renderParts(); }
+        return;
+    }
+    var key = tr.getAttribute('data-part'), p = state.parts[key], nk = hpKey(t.value);
+    if (!p || !nk || nk === key) return;
+    if (state.parts[nk]) { showError(t.value + ' is already in the parts library.'); t.value = p.pn; return; }
+    p.pn = harnessText(t.value);
+    delete state.parts[key];
+    state.parts[nk] = p;
+    Promise.all([hpSavePart(key, null), hpSavePart(nk, p)]).catch(function (err) { showError('Could not save the part: ' + err.message); });
+    partsChanged();
+    renderParts();
+});
+$('parts').addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    if (b.id === 'parts-fill-all') fillFromHousing(state.model.connectors);
+    else if (b.id === 'parts-add') {
+        var pn = $('parts-new').value;
+        if (!harnessText(pn)) { showError('Type the part number to add.'); return; }
+        partsEdit(pn, $('parts-new-kind').value);
+        partsChanged();
+    } else if (b.hasAttribute('data-part-edit')) {
+        partsEdit(b.getAttribute('data-part-edit'), b.getAttribute('data-part-kind'));
+        partsChanged();
+    } else if (b.hasAttribute('data-part-remove')) {
+        var key = b.getAttribute('data-part-remove');
+        if (!window.confirm('Remove ' + (state.parts[key] ? state.parts[key].pn : key) + ' from the parts library? Every harness uses this library.')) return;
+        delete state.parts[key];
+        hpSavePart(key, null).catch(function (err) { showError('Could not remove the part: ' + err.message); });
+        partsChanged();
+        renderParts();
+    }
+});
+
 hsChooseBackend().then(function (backend) {
     $('storage-hint').textContent = STORAGE_HINTS[backend];
+    hpLoadLibrary().then(function (lib) {
+        state.parts = lib;
+        if (state.model) { runChecks(); renderAll(); }
+    }).catch(function () { /* no library yet */ });
     return refreshHarnessList();
 }).catch(function (err) { showError('Could not open harness storage: ' + err.message); });

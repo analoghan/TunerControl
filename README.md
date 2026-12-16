@@ -194,6 +194,9 @@ Design and check wiring harnesses built around the M1 ECU.
 - **Cut list & BOM:** one row per wire (both ends, terminals, wire part number and description, function, ends that disagree), and a
   bill of materials — connectors, boots, splices, terminals, wire seals, cavity plugs, secondary locks, eyelet/battery terminal parts and
   wire per part number; optional wire lengths with totals per wire type; CSV downloads and PDF sections
+- **Parts:** Deutsch DT/DTM/DTP housings decoded from their part numbers (contact size, wire range, current, wedgelock, sealing plug,
+  mating half) and a table of Deutsch contacts; a shared parts library for every other housing and contact; checks for contacts that don't
+  fit the housing (gender, size) or the wire (with the contact that does), too many cavities and wrong mates; fills in locks and plugs
 - **Wire size, circuits and fuses:** gauge and colour read from the part number (M22759, M27500) or description, with a check that the two
   agree; circuit numbers (auto-numbering, duplicates flagged); per-wire load and fuse/PDM limit checked against what the gauge carries, the
   125 % fuse rule and the voltage drop over the wire's length, with the gauge or fuse to use
@@ -321,6 +324,7 @@ m1-config/                  — M1 Config Viewer (.m1pkg import, tune history, c
 
 harness/                    — Harness Builder: harness-model.js, harness-build.js (cut list, BOM), harness-cable.js (cables), harness-pinout.js,
                               harness-diff.js (revision compare), harness-wire.js (gauge, circuits, load and fuse checks),
+                              harness-parts.js (Deutsch decoding, contacts, parts library),
                               harness-diagram.js, harness-system.js, harness-can.js,
                               harness-tune.js, harness-store.js
 
@@ -402,6 +406,7 @@ node tests/test-car-config.js             # Car Config: parsing, bit numbering, 
 node tests/test-car-config-ui.js          # Car Config page end to end in Node (stand-in DOM, in-memory storage, fake config tool)
 node tests/test-harness-wire.js           # Harness Builder: gauge/colour from part numbers, circuit numbers, load/fuse/voltage drop,
                                           #   seals, plugs, locks and end parts on the BOM
+node tests/test-harness-parts.js          # Harness Builder parts: Deutsch decoding and contacts, parts library, contact/mate checks
 ```
 
 The other `tests/test-*.js` files run in the browser suite only.

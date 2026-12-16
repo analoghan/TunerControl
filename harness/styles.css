@@ -222,3 +222,10 @@ tr.issue-row li.issue-warning .issue-text { color: #ffb74d; }
 /* Fixed width: the closed select shows the port; the open list shows what else is on each one. */
 .can-table select.can-port-input { width: 92px; margin-left: 4px; text-overflow: ellipsis; }
 .can-table select[data-field="bridge"] { max-width: 230px; text-overflow: ellipsis; }
+.housing-hint { margin: 6px 0 2px; }
+.housing-hint .btn { margin-left: 6px; }
+.part-src { display: inline-block; font-size: 11px; padding: 0 5px; border-radius: 3px; background: rgba(138,180,248,0.15); color: #8ab4f8; margin-right: 4px; }
+.parts-table td { vertical-align: top; }
+.parts-lib .cell-input { min-width: 70px; }
+.parts-lib .part-pn, .parts-lib .part-description, .parts-lib .part-contacts, .parts-lib .part-notes { min-width: 160px; }
+.parts-ref { margin-top: 14px; }

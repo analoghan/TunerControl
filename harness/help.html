@@ -53,6 +53,7 @@
       <li><a href="#systems">Systems: harnesses that plug together</a></li>
       <li><a href="#can">CAN networks</a></li>
       <li><a href="#build">Cut list &amp; BOM</a></li>
+      <li><a href="#parts">Parts</a></li>
       <li><a href="#pinouts">Pinout sheets</a></li>
       <li><a href="#revisions">Comparing revisions</a></li>
       <li><a href="#tune">Tune comparison</a></li>
@@ -377,6 +378,40 @@ Location | Pin        | Conductor Part Number | Conductor Description | ECU Func
       changes how they are shown. Lengths are saved with the harness revision, follow a connector rename, and are not written to the .xlsx.</p>
     <p><strong>Download cut list</strong> and <strong>Download BOM</strong> save CSV files (they open in Excel), and Export PDF can include
       both.</p>
+
+    <h2 id="parts">Parts</h2>
+    <p>The <strong>Parts</strong> tab lists every housing (the Connector and Mate connector fields) and contact (the Pin column) the harness
+      uses, and what is known about each.</p>
+    <ul>
+      <li><strong>Deutsch DT, DTM and DTP housings</strong> are read from the part number: <code>DTM06-4S-E007</code> is a DTM plug with
+        4 sockets (06 plug / 04 receptacle, P pins / S sockets, A–D key, anything after the last dash is kept as written). The series gives
+        the contact size, wire range and current (DT size 16, 20–14 AWG, 13 A; DTM size 20, 24–16 AWG, 7.5 A; DTP size 12, 14–10 AWG, 25 A),
+        the wedgelock (W4S, WM-4S, WP-4S…), the sealing plug for an empty cavity (114017 for DT/DTP, 0413-204-2005 for DTM) and the mating
+        half.</li>
+      <li><strong>Deutsch contacts</strong> (0460/0462 solid, 1060/1062 stamped) come from a built-in table with each one's size and the
+        wire its crimp barrel takes — e.g. 0462-005-20141 is a size 20 socket for 16–18 AWG, 0462-201-20141 the one for 20–24 AWG. The
+        table is under <em>Deutsch reference</em> at the bottom of the tab.</li>
+      <li><strong>Your parts library</strong> holds everything else (SuperSeal, MX150, GT150, Bosch, MIL circular, your supplier's numbers):
+        <em>Add to library</em> next to an unknown part, then fill in what you know — cavities, pin or socket contacts, contact size, wire
+        range, the contacts that fit, wire seal, cavity plug, secondary lock and the mating half. The library is shared by every harness and
+        stored with your other data (server or this browser), so backups include it. An entry for a Deutsch part number replaces what its
+        number says (<em>Override</em>).</li>
+    </ul>
+    <p>The connector editor shows what its part number says under the fields, with <strong>Fill in</strong> for an empty secondary lock,
+      cavity plug or wire seal; <strong>Fill in locks and plugs</strong> on the Parts tab does every connector. These feed the BOM.</p>
+    <p>The Checks tab then reports, once per connector and problem (listing the cavities):</p>
+    <ul>
+      <li>a socket contact in a pin housing (or the other way round), or a contact of the wrong size (a DT size 16 pin in a DTM housing);</li>
+      <li>a wire outside the contact's range — a 22 AWG wire in a 16–18 AWG barrel won't crimp tightly — with the contact that fits the
+        wire (same kind, size, solid or stamped, and plating where there is one); for a contact that isn't known, a wire outside the
+        housing's range (its seals may not seal);</li>
+      <li>a contact not in the list of contacts for a library housing;</li>
+      <li>more cavities than the housing has;</li>
+      <li>a mate connector that isn't the housing's mating half (series, count, gender and key).</li>
+    </ul>
+    <p>Wire sizes come from the part number or the description (see <a href="#build">Cut list &amp; BOM</a>). Check the contact maker's
+      datasheet before ordering: distributors list some ranges differently (DigiKey gives the size 20 -201/-202 contacts as 20 AWG, RS as
+      24–20 AWG; 24–20 is used here).</p>
 
     <h2 id="pinouts">Pinout sheets</h2>
     <p>A pinout sheet is one printed page per connector, for the bench while building and for fault-finding in the car later. Print one
