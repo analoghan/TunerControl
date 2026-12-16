@@ -73,8 +73,10 @@ test('checks: cavity count and the mating half', function () {
         conn('B', 'DTM06-2S', [pin('1', '', '')], 'DT04-2P'),
         conn('C', 'DTM06-12SA', [pin('1', '', '')], 'DTM04-12PB'),
         conn('D', 'DTM06-12SA', [pin('1', '', '')], 'N/A')] };
+    m.connectors[1].pins.push(pin('SHIELD', 'SHIELD', 'Shield'));   // a drain row is not a cavity of the housing
     var got = messages(m);
     assert.ok(got.indexOf('warning A lists 3 cavities, but DTM06-2S has 2.') >= 0, got.join('\n'));
+    assert.ok(!got.some(function (t) { return /^warning B lists/.test(t) || /SHIELD/.test(t); }), got.join('\n'));
     assert.ok(got.some(function (t) { return /B: mate connector DT04-2P doesn't mate with DTM06-2S — its mating half is DTM04-2P/.test(t); }));
     assert.ok(got.some(function (t) { return /C: mate connector DTM04-12PB .* DTM04-12PA/.test(t); }), 'key must match');
     assert.strictEqual(got.filter(function (t) { return /^warning (A|D): mate/.test(t); }).length, 0, 'the right mate, and N/A, are fine');

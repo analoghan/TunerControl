@@ -158,6 +158,11 @@ function hpContactFor(c, awg) {
     return fits.length ? fits[0][0] : null;
 }
 
+/** A shield / drain row (cavity or terminal "Shield"): not a contact in a cavity of the housing. */
+function hpShieldRow(p) {
+    return /^(shield|drain)/i.test(harnessText(p.cavity)) || /^(shield|drain)/i.test(harnessText(p.terminal));
+}
+
 function hpWireAwg(rec) {
     if (typeof hwSpec !== 'function') return null;
     var s = hwSpec(rec.wirePn, rec.wire);
@@ -182,7 +187,7 @@ function harnessPartChecks(model, lib) {
             return groups[key];
         }
         c.pins.forEach(function (p) {
-            if (!harnessHasWire(p) || !harnessText(p.terminal)) return;
+            if (!harnessHasWire(p) || !harnessText(p.terminal) || hpShieldRow(p)) return;
             var k = hpContact(p.terminal, lib), awg = hpWireAwg(p), term = harnessText(p.terminal);
             if (h && k) {
                 if (h.gender && k.gender && h.gender !== k.gender) {
@@ -213,7 +218,7 @@ function harnessPartChecks(model, lib) {
             }
         });
         if (h && h.cavities) {
-            var listed = c.pins.filter(function (p) { return harnessText(p.cavity); }).length;
+            var listed = c.pins.filter(function (p) { return harnessText(p.cavity) && !hpShieldRow(p); }).length;
             if (listed > h.cavities) {
                 issues.push({ severity: 'warning', where: c.id, block: c.id, ref: null,
                     message: c.id + ' lists ' + listed + ' cavities, but ' + h.pn + ' has ' + h.cavities + '.' });
