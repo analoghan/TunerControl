@@ -3184,6 +3184,9 @@ function partsChanged() {
     if (state.tab === 'connectors') renderConnectorEditor();
 }
 
+/** Pending saves of library rows being typed in, by part key (saved 400 ms after the last key). */
+var partsSaveTimers = {};
+
 $('parts').addEventListener('input', function (e) {
     var t = e.target, tr = t.closest && t.closest('tr[data-part]');
     if (!tr || !t.hasAttribute('data-part-field')) return;
