@@ -307,12 +307,13 @@ function hpLoadLibrary() {
 }
 
 /**
- * Key of the stored photos for a part the built-in Deutsch reference knows: a housing by series and side ('dt04' = DT receptacle,
- * 'dtm06' = DTM plug; one photo per side, whatever the count), a contact by its part number. '' for anything else.
+ * Key of the stored photos for a part the built-in Deutsch reference knows: a housing by series, side and cavity count ('dt04-12p' =
+ * DT 12-way receptacle, 'dtm06-4s' = DTM 4-way plug; keying letters and modifiers share it), a contact by its part number. '' for
+ * anything else.
  */
 function hpPhotoKey(pn) {
     var d = hpDeutsch(pn);
-    if (d) return d.series.toLowerCase() + (d.gender === 'pin' ? '04' : '06');
+    if (d) return d.series.toLowerCase() + (d.gender === 'pin' ? '04' : '06') + '-' + d.cavities + (d.gender === 'pin' ? 'p' : 's');
     var c = hpContact(pn, null);
     return c ? c.pn.toLowerCase() : '';
 }

@@ -110,11 +110,12 @@ test('parts used: housings, mates and contacts, unknown first', function () {
     assert.deepStrictEqual(plain(used), ['housing Mystery 1 ?', 'housing DTM06-2S 1 known', 'housing DTM04-2P 1 known', 'contact XYZ 2 ?', 'contact 0462-201-20141 1 known']);
 });
 
-test('photo keys of built-in parts: one per Deutsch series and side, one per contact', function () {
-    assert.strictEqual(H.hpPhotoKey('DT04-2P'), 'dt04');
-    assert.strictEqual(H.hpPhotoKey('DT04-12PA'), 'dt04');
-    assert.strictEqual(H.hpPhotoKey('DTM06-4S-E007'), 'dtm06');
-    assert.strictEqual(H.hpPhotoKey('dtp06-2s'), 'dtp06');
+test('photo keys of built-in parts: one per Deutsch series, side and count, one per contact', function () {
+    assert.strictEqual(H.hpPhotoKey('DT04-2P'), 'dt04-2p');
+    assert.strictEqual(H.hpPhotoKey('DT04-12PA'), 'dt04-12p');
+    assert.strictEqual(H.hpPhotoKey('DTM06-4S-E007'), 'dtm06-4s');
+    assert.strictEqual(H.hpPhotoKey('dtp06-2s'), 'dtp06-2s');
+    assert.strictEqual(H.hpPhotoKey('DT04-08PA'), 'dt04-8p', '08 and 8 are the same count');
     assert.strictEqual(H.hpPhotoKey('0462-201-16141'), '0462-201-16141');
     assert.strictEqual(H.hpPhotoKey('33472-1206'), '');
     assert.strictEqual(H.hpPhotoKey(''), '');

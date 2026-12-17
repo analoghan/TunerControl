@@ -3128,14 +3128,24 @@ function renderParts() {
     var refOpen = el.querySelector && el.querySelector('details.parts-ref');
     html += '<details class="parts-ref"' + (refOpen && refOpen.open ? ' open' : '') + '><summary class="hint">Deutsch reference (built in)</summary><p class="hint">Housings: &lt;series&gt;&lt;04 receptacle | 06 plug&gt;-&lt;count&gt;&lt;P pins | S sockets&gt;[key][-modifier], ' +
         'e.g. DTM06-4S-E007. Wedgelock and sealing plug by series; mating half = same series, count and key, other gender. ' +
-        'Photos are one per series and side (any count) and one per contact; they show wherever those parts are used.</p>' +
-        '<div class="table-scroll"><table class="event-table data-table parts-ref-table"><thead><tr><th>Series</th><th>Receptacle (04, pins)</th><th>Plug (06, sockets)</th>' +
+        'Photos are one per housing size and side (keying letters and modifiers share it) and one per contact; they show wherever those parts are used.</p>' +
+        '<div class="table-scroll"><table class="event-table data-table parts-ref-table"><thead><tr><th>Series</th>' +
         '<th>Contact size</th><th>Wire</th><th>Current</th><th>Counts</th><th>Wedgelock</th><th>Sealing plug</th></tr></thead><tbody>' +
         Object.keys(HP_SERIES).map(function (k) {
             var s = HP_SERIES[k], lk = k.toLowerCase();
-            return '<tr><td class="param-name">' + k + '</td>' + photoCellHtml('ref:' + lk + '04', k + '04 receptacle') + photoCellHtml('ref:' + lk + '06', k + '06 plug') +
+            return '<tr><td class="param-name">' + k + '</td>' +
                 '<td>' + s.size + '</td><td>' + s.awgThick + '–' + s.awgThin + ' AWG</td><td>' + s.amps + ' A</td><td>' + s.counts.join(', ') + '</td><td>' +
                 esc(s.lock) + 'nP / ' + esc(s.lock) + 'nS</td><td>' + esc(s.plug) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        '<div class="table-scroll"><table class="event-table data-table parts-ref-table"><thead><tr><th>Housing</th><th>Receptacle (04, pins)</th>' +
+        '<th>Plug (06, sockets)</th><th>Wedgelocks</th></tr></thead><tbody>' +
+        Object.keys(HP_SERIES).map(function (k) {
+            var s = HP_SERIES[k], lk = k.toLowerCase();
+            return s.counts.map(function (n) {
+                var cnt = n >= 8 && n < 10 ? '0' + n : String(n);
+                return '<tr><td class="param-name">' + k + ' ' + n + '-way</td>' + photoCellHtml('ref:' + lk + '04-' + n + 'p', k + '04-' + cnt + 'P') +
+                    photoCellHtml('ref:' + lk + '06-' + n + 's', k + '06-' + cnt + 'S') + '<td>' + esc(s.lock + n + 'P / ' + s.lock + n + 'S') + '</td></tr>';
+            }).join('');
         }).join('') + '</tbody></table></div>' +
         '<div class="table-scroll"><table class="event-table data-table parts-ref-table"><thead><tr><th>Contact</th><th>Photo</th><th>Kind</th><th>Size</th><th>Wire</th>' +
         '<th>Plating</th><th>Form</th></tr></thead><tbody>' + HP_CONTACTS.map(function (c) {
