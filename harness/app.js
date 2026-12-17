@@ -3140,7 +3140,8 @@ function renderParts() {
         '<div class="table-scroll"><table class="event-table data-table parts-ref-table"><thead><tr><th>Contact</th><th>Photo</th><th>Kind</th><th>Size</th><th>Wire</th>' +
         '<th>Plating</th><th>Form</th></tr></thead><tbody>' + HP_CONTACTS.map(function (c) {
             return '<tr><td class="param-name">' + esc(c[0]) + '</td>' + photoCellHtml('ref:' + c[0].toLowerCase(), c[0]) + '<td>' + c[1] + '</td><td>' + c[2] + '</td><td>' +
-                (c[3] === c[4] ? c[3] : c[3] + '–' + c[4]) + ' AWG</td><td>' + c[5] + '</td><td>' + c[6] + '</td></tr>';
+                (c[3] === c[4] ? c[3] : c[3] + '–' + c[4]) + ' AWG' + ((HP_WORKS_OUTSIDE_SPEC[c[0].toLowerCase()] || []).length
+                    ? ' <span class="hint">(' + HP_WORKS_OUTSIDE_SPEC[c[0].toLowerCase()].join(', ') + ' AWG works, not rated)</span>' : '') + '</td><td>' + c[5] + '</td><td>' + c[6] + '</td></tr>';
         }).join('') + '</tbody></table></div></details>';
     el.innerHTML = html;
     loadThumbnails(el);

@@ -138,6 +138,18 @@ test('sizes: a connector system matches its contact size; a listed contact fits'
     assert.ok(!got.some(function (t) { return /takes size/.test(t); }), got.join('\n'));
 });
 
+test('wire sizes a contact holds outside its rating: no warning', function () {
+    function m(pn, wire) {
+        return { name: 'W', sheets: [], splices: [], connectors: [{ id: 'P', title: 'P', sheet: '', connector: 'DTM04-2P', boot: '', pins: [
+            { cavity: '1', terminal: pn, wirePn: '', wire: wire, function: '', note: '', remote: '', chassis: '', cable: '' }] }] };
+    }
+    function awgIssues(model) { return H.harnessPartChecks(model, {}).filter(function (i) { return /AWG wire/.test(i.message); }).length; }
+    assert.strictEqual(awgIssues(m('0460-202-20141', '18 AWG Red')), 0, '18 AWG in 0460-202-20141 works');
+    assert.strictEqual(awgIssues(m('0460-202-20141', '16 AWG Red')), 1, '16 AWG still warns');
+    assert.strictEqual(awgIssues(m('0462-201-20141', '18 AWG Red')), 1, 'only the listed contact');
+    assert.ok(/also holds 18 AWG/.test(H.hpContact('0460-202-20141').label));
+});
+
 var failed = 0;
 tests.forEach(function (t) {
     try { t.fn(); console.log('  ✓ ' + t.name); } catch (e) { failed++; console.log('  ✗ ' + t.name + '\n    ' + (e.stack || e.message).split('\n').slice(0, 3).join('\n    ')); }

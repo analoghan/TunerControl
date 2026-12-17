@@ -35,6 +35,12 @@ var HP_SERIES = {
     DTP: { size: '12', awgThick: 10, awgThin: 14, amps: 25, counts: [2, 4], lock: 'WP-', plug: '114017' }
 };
 
+/**
+ * Wire sizes a contact holds in practice though they are outside its rated range (from building harnesses), so the check doesn't
+ * warn about them: { part (lower case): [awg, …] }. Suggestions still follow the rated range.
+ */
+var HP_WORKS_OUTSIDE_SPEC = { '0460-202-20141': [18] };
+
 /** Deutsch contacts: [part, 'pin' | 'socket', size, awgThick, awgThin, plating, 'solid' | 'stamped']. */
 var HP_CONTACTS = [
     ['0460-202-20141', 'pin', '20', 20, 24, 'nickel', 'solid'], ['0460-202-2031', 'pin', '20', 20, 24, 'gold', 'solid'],
@@ -161,8 +167,10 @@ function hpContact(pn, lib) {
     }
     var c = hpContactIndex[hpKey(pn).replace(/\s+/g, '')];
     if (!c) return null;
-    return { pn: c[0], gender: c[1], size: c[2], awgThick: c[3], awgThin: c[4], plating: c[5], form: c[6],
-             label: c[6] + ' ' + c[1] + ', size ' + c[2] + ', ' + hpRange(c[3], c[4]) + ', ' + c[5], source: 'deutsch' };
+    var also = HP_WORKS_OUTSIDE_SPEC[c[0].toLowerCase()] || [];
+    return { pn: c[0], gender: c[1], size: c[2], awgThick: c[3], awgThin: c[4], plating: c[5], form: c[6], alsoAwg: also,
+             label: c[6] + ' ' + c[1] + ', size ' + c[2] + ', ' + hpRange(c[3], c[4]) + ', ' + c[5] +
+                 (also.length ? ' (also holds ' + also.join(', ') + ' AWG, outside the rating)' : ''), source: 'deutsch' };
 }
 
 /** A Deutsch contact like `c` (same gender, size, form, plating if possible) whose barrel takes `awg`, or null. */
@@ -221,7 +229,8 @@ function harnessPartChecks(model, lib) {
                     return w + ': ' + term + ' is not one of the contacts listed for ' + h.pn + ' in your parts library (' + h.contacts.join(', ') + ').';
                 }).where.push(p.cavity);
             }
-            if (awg !== null && k && k.awgThick !== null && k.awgThin !== null && (awg < k.awgThick || awg > k.awgThin)) {
+            if (awg !== null && k && k.awgThick !== null && k.awgThin !== null && (awg < k.awgThick || awg > k.awgThin) &&
+                (k.alsoAwg || []).indexOf(awg) < 0) {
                 var better = k.source === 'deutsch' ? hpContactFor(k, awg) : null;
                 group('awg|' + term + '|' + awg, 'warning', p, function (w) {
                     return w + ': ' + awg + ' AWG wire in ' + term + ', which takes ' + hpRange(k.awgThick, k.awgThin) +
@@ -337,6 +346,6 @@ function hpSavePart(key, part) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { hpSizeKey: hpSizeKey, hpDeutsch: hpDeutsch, hpHousing: hpHousing, hpContact: hpContact, hpContactFor: hpContactFor, hpFill: hpFill,
+    module.exports = { hpSizeKey: hpSizeKey, HP_WORKS_OUTSIDE_SPEC: HP_WORKS_OUTSIDE_SPEC, hpDeutsch: hpDeutsch, hpHousing: hpHousing, hpContact: hpContact, hpContactFor: hpContactFor, hpFill: hpFill,
         harnessPartChecks: harnessPartChecks, harnessPartsUsed: harnessPartsUsed, hpPhotoKey: hpPhotoKey, HP_CONTACTS: HP_CONTACTS, HP_SERIES: HP_SERIES };
 }
