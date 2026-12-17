@@ -121,6 +121,20 @@ function hpDeutsch(pn) {
     };
 }
 
+/**
+ * Connector systems named by their contact size: a housing's size may be the system ("Kompakt 1.1") and its contact's the blade
+ * ("2.8 mm Bosch"). Bosch Kompakt 1.1 / Kompakt 4, BDK and Jetronic, and TE Junior Power Timer all use 2.8 mm contacts.
+ */
+var HP_SIZE_SYSTEMS = [[/\bkompakt ?(1\.1|4)\b|\bbdk\b|\bjetronic\b|\bjunior power timer\b|\bjpt\b/i, '2.8mm']];
+
+/** Comparable form of a contact size: a system's contact size, else the millimetre figure ("2.8 mm Bosch" → 2.8mm), else the text. */
+function hpSizeKey(size) {
+    var t = harnessText(size), m;
+    for (var i = 0; i < HP_SIZE_SYSTEMS.length; i++) if (HP_SIZE_SYSTEMS[i][0].test(t)) return HP_SIZE_SYSTEMS[i][1];
+    if ((m = t.match(/(\d+(?:\.\d+)?)\s*mm\b/i) || t.match(/^(\d+\.\d+)$/))) return parseFloat(m[1]) + 'mm';   // "1.0" = 1.0 mm; Deutsch "20" stays a size
+    return t.toLowerCase().replace(/\s+/g, ' ');
+}
+
 function hpHousing(pn, lib) {
     var l = hpLib(lib, pn);
     if (l && l.kind === 'housing') {
@@ -195,7 +209,8 @@ function harnessPartChecks(model, lib) {
                     group('gender|' + term, 'error', p, function (w) {
                         return w + ': ' + term + ' is a ' + k.gender + ' contact, but ' + harnessText(c.connector) + ' takes ' + h.gender + ' contacts.';
                     }).where.push(p.cavity);
-                } else if (h.size && k.size && h.size !== k.size) {
+                } else if (h.size && k.size && hpSizeKey(h.size) !== hpSizeKey(k.size) &&
+                           !h.contacts.some(function (x) { return hpKey(x) === hpKey(term); })) {   // a contact the housing lists fits it
                     group('size|' + term, 'error', p, function (w) {
                         return w + ': ' + term + ' is a size ' + k.size + ' contact, but ' + harnessText(c.connector) + ' takes size ' + h.size + '.';
                     }).where.push(p.cavity);
@@ -322,6 +337,6 @@ function hpSavePart(key, part) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { hpDeutsch: hpDeutsch, hpHousing: hpHousing, hpContact: hpContact, hpContactFor: hpContactFor, hpFill: hpFill,
+    module.exports = { hpSizeKey: hpSizeKey, hpDeutsch: hpDeutsch, hpHousing: hpHousing, hpContact: hpContact, hpContactFor: hpContactFor, hpFill: hpFill,
         harnessPartChecks: harnessPartChecks, harnessPartsUsed: harnessPartsUsed, hpPhotoKey: hpPhotoKey, HP_CONTACTS: HP_CONTACTS, HP_SERIES: HP_SERIES };
 }

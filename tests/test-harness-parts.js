@@ -120,6 +120,24 @@ test('photo keys of built-in parts: one per Deutsch series and side, one per con
     assert.strictEqual(H.hpPhotoKey(''), '');
 });
 
+test('sizes: a connector system matches its contact size; a listed contact fits', function () {
+    assert.strictEqual(H.hpSizeKey('Kompakt 1.1'), H.hpSizeKey('2.8 mm Bosch'));
+    assert.strictEqual(H.hpSizeKey('1.0'), H.hpSizeKey('1.0 mm'));
+    assert.notStrictEqual(H.hpSizeKey('20'), H.hpSizeKey('16'));
+    assert.notStrictEqual(H.hpSizeKey('1.5 mm'), H.hpSizeKey('2.8 mm'));
+    var lib = {
+        'bosch 1928403968': { pn: 'Bosch 1928403968', kind: 'housing', cavities: '3', gender: 'socket', size: 'Kompakt 1.1' },
+        'conn-11561': { pn: 'CONN-11561', kind: 'contact', gender: 'socket', size: '2.8 mm Bosch', awgThick: '16', awgThin: '20' },
+        'other-hsg': { pn: 'OTHER-HSG', kind: 'housing', cavities: '1', gender: 'socket', size: 'Odd name', contacts: 'CONN-11561' } };
+    var m = { name: 'S', sheets: [], splices: [], connectors: [
+        { id: 'INMAP', title: 'INMAP', sheet: '', connector: 'Bosch 1928403968', boot: '', pins: ['1', '2', '3'].map(function (n) {
+            return { cavity: n, terminal: 'CONN-11561', wirePn: 'M22759/32-20-9', wire: '20 AWG White', function: '', note: '', remote: '', chassis: '', cable: '' }; }) },
+        { id: 'X', title: 'X', sheet: '', connector: 'OTHER-HSG', boot: '', pins: [
+            { cavity: '1', terminal: 'CONN-11561', wirePn: 'M22759/32-20-9', wire: '20 AWG White', function: '', note: '', remote: '', chassis: '', cable: '' }] }] };
+    var got = H.harnessPartChecks(m, lib).map(function (i) { return i.message; });
+    assert.ok(!got.some(function (t) { return /takes size/.test(t); }), got.join('\n'));
+});
+
 var failed = 0;
 tests.forEach(function (t) {
     try { t.fn(); console.log('  ✓ ' + t.name); } catch (e) { failed++; console.log('  ✗ ' + t.name + '\n    ' + (e.stack || e.message).split('\n').slice(0, 3).join('\n    ')); }
