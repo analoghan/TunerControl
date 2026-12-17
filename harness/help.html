@@ -379,6 +379,34 @@ Location | Pin        | Conductor Part Number | Conductor Description | ECU Func
     <p><strong>Download cut list</strong> and <strong>Download BOM</strong> save CSV files (they open in Excel), and Export PDF can include
       both.</p>
 
+    <h3 id="test-sheet">Continuity test sheet</h3>
+    <p>A printed checklist for testing a finished harness with a meter, before it goes in the car. Nothing needs entering: it comes from the
+      wires, splices and cables.</p>
+    <ul>
+      <li><strong>Continuity</strong> — each circuit (wires joined through splices) is measured from one reference cavity to each of its
+        other ends: cavities, eyelets, battery terminals and loose ends. The reference is on the connector with the most wires (usually the
+        ECU or a bulkhead), so one probe stays put while the other moves. Splices are inside the harness, so the row says which splices the
+        reading goes through; a broken branch shows on its own row.</li>
+      <li><strong>Isolation</strong> — pairs of circuits that must read open: the conductors and shield of each cable; a supply and a ground on
+        the same sensor-sized connector (up to 12 wired cavities — on an ECU or bulkhead connector that would be every supply against every
+        ground); and wired cavities next to each other by number (A1 and A2, 3 and 4), where a stray strand or crimp would touch. Each pair of
+        circuits is listed once. Supplies and grounds are recognised from the Function column (<em>Sensor Ground A</em>, <em>5V Reference</em>,
+        <em>12V Ignition</em>…); signals and outputs (<em>Ignition Coil 1 Signal</em>) are not supplies. Untick any kind of check you don't want.</li>
+    </ul>
+    <p><strong>Print test sheet</strong> prints it with empty Reading and ✓ columns and spaces for who tested it and when; <strong>Download
+      test sheet</strong> saves the same rows as a CSV. Export PDF can include it too. A circuit with one end here that continues into
+      another harness is listed under the sheet: test it with the system's sheet.</p>
+    <p>In a system, the <strong>System</strong> tab's <em>Test across joins</em> prints a sheet for circuits that run from one harness into
+      another, measured with everything plugged together, between connectors that are not mated to anything.</p>
+
+    <h3 id="labels">Wire marker labels</h3>
+    <p><strong>Download labels</strong> saves a CSV with one label for each end of each wire at a cavity, eyelet or loose end, and one for
+      each cable at each connector it ends at, sorted by where they go. Open it in the label printer's software (Brady Workstation,
+      HellermannTyton TagPrint, Dymo ID) and map the <em>Label</em> column to the text. Choose what the label says: the circuit number and the
+      far end (<em>101 M142.A.12</em>), the circuit number alone, the circuit number and function, or the far end alone. Wires without a
+      circuit number get the far end; <strong>Number wires</strong> numbers them. The other columns (where the label goes, gauge, colour,
+      part number) help sort them and pick the sleeve size.</p>
+
     <h2 id="parts">Parts</h2>
     <p>The <strong>Parts</strong> tab lists every housing (the Connector and Mate connector fields) and contact (the Pin column) the harness
       uses, and what is known about each.</p>

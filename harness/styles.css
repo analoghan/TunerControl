@@ -238,3 +238,16 @@ tr.issue-row li.issue-warning .issue-text { color: #ffb74d; }
 .part-photo { white-space: nowrap; }
 .part-photo .btn { margin-left: 2px; }
 .part-link { margin-left: 4px; }
+
+/* Continuity test sheet: room to write a reading and a tick */
+.test-preview { margin-top: 6px; }
+.test-preview h4 { margin: 10px 0 4px; }
+.test-table td:first-child { white-space: nowrap; }
+@media print {
+  #print-report .test-table { font-size: 8.5pt; }
+  #print-report .test-table tr { break-inside: avoid; }
+  #print-report .test-table td:first-child, #print-report .test-table td:nth-child(2), #print-report .test-table td:nth-child(3) { white-space: nowrap !important; }
+  #print-report .test-continuity th:nth-child(7), #print-report .test-isolation th:nth-child(6) { width: 16mm; }
+  #print-report .test-continuity th:nth-child(8), #print-report .test-isolation th:nth-child(7) { width: 7mm; }
+  #print-report .test-table td { height: 6mm; }
+}

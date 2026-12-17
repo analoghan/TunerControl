@@ -1291,6 +1291,14 @@ function renderSystem() {
                   esc(c.harness + '|' + c.where) + '">' + esc(memberName(c.harness) + ' · ' + c.where) + '</button></td><td>' + esc(c.message) + '</td></tr>';
           }).join('') + '</tbody></table></div>'
         : (m.mates.length ? '<p class="ok-banner">Every joined cavity matches on both sides.</p>' : '')) + '</section>';
+    if (m.mates.length) {
+        var tp = harnessSystemTestPlan(members, m.mates);
+        html += '<section class="system-section"><h3>Test across joins</h3><p class="hint">Continuity of the circuits that run from one harness into another, ' +
+            'measured with the system plugged together, between connectors that are not mated to anything. ' + tp.counts.continuity + ' check' +
+            (tp.counts.continuity === 1 ? '' : 's') + '.</p>' + (tp.counts.continuity ? '<div class="system-actions">' +
+            '<button class="btn btn-small btn-secondary" id="sys-test-print">Print system test sheet</button>' +
+            '<button class="btn btn-small btn-secondary" id="sys-test-csv">Download (.csv)</button></div>' : '') + '</section>';
+    }
     el.innerHTML = html;
 
     hsList().then(function (list) {
@@ -1317,6 +1325,18 @@ $('system').addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!b || !state.system) return;
     var sys = state.system, m = systemMates();
+    if (b.id === 'sys-test-print') {
+        printSystemTestSheet().catch(function (err) { showError('Could not build the test sheet: ' + err.message); });
+        return;
+    }
+    if (b.id === 'sys-test-csv') {
+        var blob = new Blob([harnessTestCsv(systemTestPlan())], { type: 'text/csv' }), a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = sys.name.replace(/[\\/:*?"<>|]+/g, '_') + ' test sheet.csv';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+        return;
+    }
     if (b.hasAttribute('data-open-harness')) {
         if (confirmDiscard()) openHarness(b.getAttribute('data-open-harness'));
     } else if (b.hasAttribute('data-remove-member')) {
@@ -1459,7 +1479,7 @@ var PDF_OPTIONS_KEY = 'harnessPdfOptions';
 var PDF_PARTS = [['overview', 'Overview diagram'], ['system', 'System overview diagram'], ['checks', 'Checks'],
     ['connectors', 'Connector pin tables'], ['connectorDiagrams', 'A wiring diagram for each connector'],
     ['splices', 'Splice tables'], ['spliceDiagrams', 'A wiring diagram for each splice'], ['pictures', 'Pictures'],
-    ['can', 'CAN networks (tables and diagrams)'], ['cutlist', 'Cut list'], ['bom', 'Bill of materials'], ['tune', 'Tune comparison (all pins)'],
+    ['can', 'CAN networks (tables and diagrams)'], ['cutlist', 'Cut list'], ['bom', 'Bill of materials'], ['testSheet', 'Continuity test sheet'], ['tune', 'Tune comparison (all pins)'],
     ['pinouts', 'Pinout sheets (a page per connector, then the splices)'], ['changes', 'Revision changes (as compared on the Revisions tab)']];
 
 function pdfSavedOptions() {
@@ -1647,6 +1667,11 @@ function exportPdf() {
             if (opts.cutlist && harnessElectrical(state.model, wires).length) sections.push({ title: 'Wire sizes and fuses', html: buildElectricalHtml(wires, true), newPage: false });
             if (opts.bom) sections.push({ title: 'Bill of materials', html: buildBomHtml(harnessBom(state.model, wires)), newPage: sections.length > 0 });
         }
+        if (opts.testSheet) {
+            var ts = testSheetSection(buildWires());
+            ts.newPage = sections.length > 0;
+            sections.push(ts);
+        }
         if (opts.pinouts) {
             pinoutSections(state.model.connectors, urls, true).forEach(function (sec) { sec.newPage = sections.length > 0; sections.push(sec); });
         }
@@ -1799,7 +1824,9 @@ function renderBuild() {
         '<button class="btn btn-small btn-secondary" id="build-bom-csv">Download BOM (.csv)</button></div>' +
         '<h3>Cut list</h3>' + (wires.length ? buildCutListHtml(wires, false) : '<p class="muted">No wires yet.</p>') +
         '<h3 class="build-bom-head">Wire sizes and fuses</h3><div id="build-elec">' + buildElectricalHtml(wires, false) + '</div>' +
-        '<h3 class="build-bom-head">Bill of materials</h3><div id="build-bom">' + buildBomHtml(harnessBom(state.model, wires)) + '</div>';
+        '<h3 class="build-bom-head">Bill of materials</h3><div id="build-bom">' + buildBomHtml(harnessBom(state.model, wires)) + '</div>' +
+        '<h3 class="build-bom-head">Continuity test sheet</h3><div id="build-test">' + testSectionHtml(wires) + '</div>' +
+        '<h3 class="build-bom-head">Wire marker labels</h3><div id="build-labels">' + labelSectionHtml(wires) + '</div>';
 }
 
 $('build').addEventListener('input', function (e) {
@@ -1823,6 +1850,20 @@ $('build').addEventListener('focusout', function (e) {
     if (focus) { var again = $('build-elec').querySelector('[data-elec="' + focus + '"]'); if (again) again.focus(); }
 });
 $('build').addEventListener('change', function (e) {
+    if (e.target.hasAttribute('data-test-opt')) {
+        var o = testOptions();
+        o[e.target.getAttribute('data-test-opt')] = e.target.checked;
+        saveTestOptions(o);
+        $('build-test').innerHTML = testSectionHtml(buildWires());
+        return;
+    }
+    if (e.target.id === 'label-format') {
+        var t = testOptions();
+        t.labelFormat = e.target.value;
+        saveTestOptions(t);
+        $('build-labels').innerHTML = labelSectionHtml(buildWires());
+        return;
+    }
     if (e.target.id !== 'build-unit') return;
     harnessSetLengthUnit(state.model, e.target.value);
     setDirty(true);
@@ -1838,8 +1879,120 @@ $('build').addEventListener('click', function (e) {
         setTimeout(function () { setStatus(''); }, 4000);
     } else if (b.id === 'build-cut-csv') downloadFile(harnessCutListCsv(state.model, buildWires()), 'text/csv', ' cut list.csv');
     else if (b.id === 'build-bom-csv') downloadFile(harnessBomCsv(state.model, harnessBom(state.model, buildWires())), 'text/csv', ' BOM.csv');
-    else if (b.hasAttribute('data-build-goto')) gotoEndpoint(b.getAttribute('data-build-goto'));
+    else if (b.id === 'test-print') printTestSheet().catch(function (err) { showError('Could not build the test sheet: ' + err.message); });
+    else if (b.id === 'test-csv') downloadFile(harnessTestCsv(testPlan(buildWires())), 'text/csv', ' test sheet.csv');
+    else if (b.id === 'labels-csv') {
+        var wl = buildWires();
+        downloadFile(harnessLabelsCsv(harnessLabels(state.model, wl, harnessCables(state.model, wl).cables, testOptions().labelFormat)), 'text/csv', ' labels.csv');
+    } else if (b.hasAttribute('data-build-goto')) gotoEndpoint(b.getAttribute('data-build-goto'));
 });
+// =========================================================================
+// Continuity test sheet and wire marker labels (harness-test.js)
+// =========================================================================
+
+var TEST_OPTIONS_KEY = 'harnessTestOptions';
+var TEST_ISOLATION = [['cables', 'conductors and shield of each cable'], ['supplyGround', 'supply and ground on sensor connectors'],
+    ['neighbours', 'cavities next to each other']];
+
+function testOptions() {
+    var o = null;
+    try { o = JSON.parse(localStorage.getItem(TEST_OPTIONS_KEY) || 'null'); } catch (e) { o = null; }
+    return Object.assign({ cables: true, supplyGround: true, neighbours: true, labelFormat: 'circuit-far' }, o || {});
+}
+
+function saveTestOptions(o) {
+    try { localStorage.setItem(TEST_OPTIONS_KEY, JSON.stringify(o)); } catch (e) { /* this visit only */ }
+}
+
+function testPlan(wires) {
+    return harnessTestPlan(state.model, wires, harnessCables(state.model, wires).cables, testOptions());
+}
+
+function testPointHtml(p) {
+    return esc((p.harnessName ? p.harnessName + ' · ' : '') + p.label);
+}
+
+/** The sheet's tables. forPdf: print tables with empty Reading / ✓ cells to write in. */
+function testSheetHtml(plan, forPdf, note, system) {
+    var blank = forPdf ? '&nbsp;' : '';
+    function table(headers, rows, cls) {
+        if (forPdf) return prTable(headers, rows, 'test-table ' + cls);
+        return '<div class="table-scroll"><table class="event-table data-table test-table ' + cls + '"><thead><tr>' + headers.map(function (h) { return '<th>' + h + '</th>'; }).join('') +
+            '</tr></thead><tbody>' + rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>';
+    }
+    var html = (note ? '<p class="pr-note pinout-source">' + esc(note) + '</p>' : '') +
+        '<p class="' + (forPdf ? 'pr-note' : 'hint') + '">' + (system ? 'Test with every harness of the system plugged together and nothing else connected; circuits ' +
+        'inside one harness are on that harness’s own sheet. ' : 'Test with nothing plugged into the harness. ') + '<strong>Continuity</strong>: meter on Ω, each pair should read close to ' +
+        '0 Ω — a few tenths at most, more on long thin wires. <strong>Isolation</strong>: each pair should read open (OL); a reading means two circuits touch.</p>';
+    html += '<h4>Continuity (' + plan.continuity.length + ')</h4>' + (plan.continuity.length ? table(['#', 'Probe 1', 'Probe 2', 'Circuit', 'Through', 'Circuit no.', 'Reading', '✓'],
+        plan.continuity.map(function (s, i) {
+            return ['C' + (i + 1), testPointHtml(s.from), testPointHtml(s.to), esc(s.net.name), esc(s.via.join(', ')), esc(s.circuits.join(' ')), blank, blank];
+        }), 'test-continuity') : '<p class="muted">Nothing to measure: no circuit has two ends a probe can reach.</p>');
+    if (plan.isolation.length || !forPdf) {
+        html += '<h4>Isolation (' + plan.isolation.length + ')</h4>' + (plan.isolation.length ? table(['#', 'Probe 1', 'Probe 2', 'Circuits', 'Why', 'Reading', '✓'],
+            plan.isolation.map(function (c, i) {
+                return ['I' + (i + 1), testPointHtml(c.a), testPointHtml(c.b), esc(c.netA.name + ' / ' + c.netB.name), esc(c.reasons.join('; ')), blank, blank];
+            }), 'test-isolation') : '<p class="muted">No isolation checks chosen.</p>');
+    }
+    if (plan.alone.length) {
+        html += '<p class="' + (forPdf ? 'pr-note' : 'hint') + '">' + plan.alone.length + ' circuit' + (plan.alone.length === 1 ? ' has' : 's have') +
+            ' one end in this harness and continue' + (plan.alone.length === 1 ? 's' : '') + ' in another (' +
+            esc(plan.alone.slice(0, 8).map(function (a) { return a.point.label; }).join(', ') + (plan.alone.length > 8 ? '…' : '')) +
+            '): measure them on the system’s test sheet.</p>';
+    }
+    return html;
+}
+
+function testSectionHtml(wires) {
+    var o = testOptions(), plan = testPlan(wires);
+    return '<p class="hint">Every circuit measured end to end, from one reference cavity (on the connector with the most wires) to each of its other ends, ' +
+        'and the pairs of circuits that must not touch. Print it, write the readings in and tick each row.</p>' +
+        '<div class="build-bar"><span class="hint">' + plan.counts.continuity + ' continuity and ' + plan.counts.isolation + ' isolation checks · Isolation:</span>' +
+        TEST_ISOLATION.map(function (x) {
+            return '<label class="hint"><input type="checkbox" data-test-opt="' + x[0] + '"' + (o[x[0]] ? ' checked' : '') + '> ' + esc(x[1]) + '</label>';
+        }).join('') + '<span class="spacer"></span>' +
+        '<button class="btn btn-small btn-secondary" id="test-print">Print test sheet</button>' +
+        '<button class="btn btn-small btn-secondary" id="test-csv">Download test sheet (.csv)</button></div>' +
+        '<details class="test-preview"><summary class="hint">Show the checks</summary>' + testSheetHtml(plan, false) + '</details>';
+}
+
+function labelSectionHtml(wires) {
+    var o = testOptions(), cables = harnessCables(state.model, wires).cables, labels = harnessLabels(state.model, wires, cables, o.labelFormat);
+    var noCircuit = wires.filter(function (w) { return !harnessText(harnessWireData(state.model, w.key).circuit); }).length;
+    var sample = labels.filter(function (l) { return l.kind === 'wire' && l.circuit; })[0] || labels[0];
+    return '<p class="hint">One marker for each end of each wire at a cavity, eyelet or loose end, and one for each cable where it ends at a connector. ' +
+        'The .csv opens in label printer software (Brady Workstation, HellermannTyton TagPrint, Dymo ID): map its <em>Label</em> column to the text.</p>' +
+        '<div class="build-bar"><label class="hint">Label text <select id="label-format" aria-label="Label text">' + HT_LABEL_FORMATS.map(function (f) {
+            return '<option value="' + f[0] + '"' + (f[0] === o.labelFormat ? ' selected' : '') + '>' + esc(f[1]) + '</option>';
+        }).join('') + '</select></label><span class="hint">' + labels.length + ' labels' + (sample ? ' · e.g. <strong>' + esc(sample.text) + '</strong> at ' + esc(sample.at) : '') +
+        '</span><span class="spacer"></span><button class="btn btn-small btn-secondary" id="labels-csv">Download labels (.csv)</button></div>' +
+        (noCircuit ? '<p class="hint">' + noCircuit + ' of ' + wires.length + ' wires have no circuit number, so their labels show only the far end. ' +
+            '<strong>Number wires</strong> above gives them one.</p>' : '');
+}
+
+function testSheetSection(wires) {
+    return { title: 'Continuity test sheet', html: testSheetHtml(testPlan(wires), true, pinoutSource()) };
+}
+
+function printTestSheet() {
+    var name = $('name-input').value.trim() || state.name || 'Harness', sec = testSheetSection(buildWires());
+    sec.title = '';
+    return prPrint({ title: 'Test sheet — ' + name, meta: [['Harness', name], ['Revision', state.revision ? state.revision + (state.dirty ? ' + unsaved changes' : '') : 'not saved'],
+                     ['Tested by', '________________'], ['Date', '________________']], sections: [sec], fileName: name + ' test sheet' });
+}
+
+/** The system's sheet: circuits that cross a join, between connectors that are not mated. */
+function systemTestPlan() {
+    return harnessSystemTestPlan(systemMembers(), systemMates().mates);
+}
+
+function printSystemTestSheet() {
+    var plan = systemTestPlan();
+    return prPrint({ title: 'Test sheet — ' + state.system.name, meta: [['System', state.system.name],
+                     ['Harnesses', systemMembers().map(function (m) { return m.name; }).join(', ')], ['Tested by', '________________'], ['Date', '________________']],
+                     sections: [{ title: '', html: testSheetHtml(plan, true, '', true) }], fileName: state.system.name + ' test sheet' });
+}
+
 $('pdf-dialog').addEventListener('close', function () {
     if ($('pdf-dialog').returnValue !== 'print') return;
     exportPdf().catch(function (err) { showError('Could not build the PDF: ' + err.message); });

@@ -407,6 +407,7 @@ node tests/test-car-config-ui.js          # Car Config page end to end in Node (
 node tests/test-harness-wire.js           # Harness Builder: gauge/colour from part numbers, circuit numbers, load/fuse/voltage drop,
                                           #   seals, plugs, locks and end parts on the BOM
 node tests/test-harness-parts.js          # Harness Builder parts: Deutsch decoding and contacts, parts library, contact/mate checks
+node tests/test-harness-test.js           # Harness Builder test sheet: circuits through splices, continuity/isolation checks, system sheet, wire labels
 ```
 
 The other `tests/test-*.js` files run in the browser suite only.
