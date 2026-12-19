@@ -50,12 +50,25 @@
           <label class="cc-check"><input type="checkbox" id="dash-on" checked> Ultimate Gauge Board</label>
           <p class="hint" id="dash-hint"></p>
         </div>
+        <div class="cc-source">
+          <h3>APEX PDM16 project</h3>
+          <select id="pdm-select" aria-label="Stored PDM project"><option value="">— none —</option></select>
+          <label class="cc-file">Import <input type="file" id="pdm-file" accept=".pdmproj,.json"></label>
+          <p class="hint" id="pdm-hint"></p>
+        </div>
+        <div class="cc-source">
+          <h3>Aston CAN BCM</h3>
+          <label class="cc-check"><input type="checkbox" id="bcm-on" checked> Wiper stalk and lighting frames</label>
+          <p class="hint" id="bcm-hint"></p>
+        </div>
       </div>
       <div class="cc-sides" id="sides-row" hidden>
         <span>CANisolator buses:</span>
         <label>M1 <select data-side="m1"><option>A</option><option>B</option></select></label>
         <label>Wheel <select data-side="zestek"><option>A</option><option>B</option></select></label>
         <label>Dash <select data-side="dash"><option>A</option><option>B</option></select></label>
+        <label>PDM <select data-side="pdm"><option>A</option><option>B</option></select></label>
+        <label>BCM <select data-side="bcm"><option>A</option><option>B</option></select></label>
         <span class="hint" id="sides-hint"></span>
         <button class="btn btn-small btn-secondary" id="sides-reset" hidden>Use the routes</button>
         <span class="cc-speeds" id="speeds" title="CAN bit rate of each bus (CANisolator) and of the devices on it"></span>
@@ -123,6 +136,14 @@
         monitor), so a press that never reaches the M1 shows here. The tool's own monitor filters come back when the test stops.</p>
       <p><button class="btn btn-small" id="bt-start">Start the button test</button> <button class="btn btn-small btn-secondary" id="bt-reset" hidden>Clear</button></p>
       <div id="bt-result"></div>
+      <div id="st-block" hidden>
+        <h3>Stalk test</h3>
+        <p class="hint">Work the wiper stalk through every position, turn the intermittent knob through its detents, and switch the lights on
+          and off: each one the BCM reports is ticked. It also times the gaps between the BCM's frames, which the PDM's failsafe depends on.
+          Uses the config tool's frame monitor, so it can't run with the button test.</p>
+        <p><button class="btn btn-small" id="st-start">Start the stalk test</button> <button class="btn btn-small btn-secondary" id="st-reset" hidden>Clear</button></p>
+        <div id="st-result"></div>
+      </div>
     </section>
 
     <section class="report-block" id="harness-section" hidden>
@@ -130,6 +151,12 @@
       <p class="section-desc">The CAN network drawn in the <a href="../harness/index.html">Harness Builder</a> against these settings: which
         side of the isolator each device is wired to, the speeds, and the terminators.</p>
       <div id="harness-result"></div>
+    </section>
+
+    <section class="report-block" id="pdm-section" hidden>
+      <h2>PDM</h2>
+      <p class="section-desc">What drives the PDM’s wiper module and each output, from the project file. CAN inputs name the frame and signal they come from.</p>
+      <div id="pdm-body"></div>
     </section>
 
     <section class="report-block" id="frames-section" hidden>
@@ -167,6 +194,9 @@
   <script src="zestek-config.js"></script>
   <script src="isolator-config.js"></script>
   <script src="dash-map.js"></script>
+  <script src="dbc-read.js"></script>
+  <script src="bcm-map.js"></script>
+  <script src="pdm-config.js"></script>
   <script src="car-check.js"></script>
   <script src="car-plan.js"></script>
   <script src="config-diff.js"></script>
@@ -181,6 +211,7 @@
   <script src="live-link.js"></script>
   <script src="live-check.js"></script>
   <script src="button-test.js"></script>
+  <script src="stalk-test.js"></script>
   <script src="harness-check.js"></script>
   <script src="live-ui.js"></script>
 </body>

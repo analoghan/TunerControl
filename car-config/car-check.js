@@ -5,9 +5,10 @@
  *   ccM1(items, index, names)  → M1 model { transmitStandard, busRates, signals: [{ firmware, title, signal, bus, id, ext, bits, readers }],
  *                                messages: [{ n, bus, id, ext, format, signals: [{ n, start, length, resource, used }] }], freeFirmware: [n] }
  *                                from a parsed tune's items and its m1lBuildIndex index (names: resource name lookup, optional)
- *   ccAnalyze({ zestek, isolator, m1, dash, sides }) → { sides, sidesInferred, wheel: [rows], frames: [rows], findings: [...], speeds }
- *     zestek = zcParse(), isolator = icParse(), dash = DASH_MAP; any may be null. sides = { m1, zestek, dash } bus 'A' or 'B' of the
- *     isolator (optional; inferred from the routes when missing).
+ *   ccAnalyze({ zestek, isolator, m1, dash, pdm, bcm, sides }) → { sides, sidesInferred, wheel: [rows], frames: [rows], findings: [...], speeds }
+ *     zestek = zcParse(), isolator = icParse(), dash = DASH_MAP, pdm = pdParse() (APEX PDM16, pdm-config.js), bcm = BCM_MAP (Aston CAN BCM,
+ *     bcm-map.js); any may be null. sides = { m1, zestek, dash, pdm, bcm } bus 'A' or 'B' of the isolator (optional; inferred from the
+ *     routes when missing). The PDM's CAN1 is the bus checked here; frames on its CAN2 are not on the isolator's buses.
  *   Findings: { level: 'bad' | 'warn' | 'info' | 'ok', title, text, ids: [CAN ids] }
  *
  * Bits are compared in DBC numbering (can-bits.js). The M1 numbers "Big Endian" receive bits MSB-first from bit 7 of byte 0 (its
@@ -88,8 +89,8 @@ function ccM1(items, index, names) {
 }
 
 /** Which side of the isolator each device is on, from the routes of the frames it sends or reads. */
-function ccInferSides(z, iso, m1, dash) {
-    var votes = { m1: { A: 0, B: 0 }, zestek: { A: 0, B: 0 }, dash: { A: 0, B: 0 } };
+function ccInferSides(z, iso, m1, dash, pdm) {
+    var votes = { m1: { A: 0, B: 0 }, zestek: { A: 0, B: 0 }, dash: { A: 0, B: 0 }, pdm: { A: 0, B: 0 } };
     function vote(dev, id, ext, sending) {
         iso.routes.forEach(function (r) {
             if (r.ext !== !!ext || id < r.first || id > r.last || r.action !== 'pass' || r.dir === 3) return;
@@ -103,24 +104,32 @@ function ccInferSides(z, iso, m1, dash) {
         var seen = {};
         dash.signals.forEach(function (s) { if (!seen[s.id]) { seen[s.id] = true; vote('dash', s.id, false, false); } });
     }
+    if (pdm) {
+        pdm.receives.forEach(function (f) { if (f.bus === 0) vote('pdm', f.id, f.ext, false); });
+        pdm.sends.forEach(function (f) { if (f.bus === 0) vote('pdm', f.id, f.ext, true); });
+    }
     var out = {};
     Object.keys(votes).forEach(function (d) { out[d] = votes[d].A || votes[d].B ? (votes[d].A >= votes[d].B ? 'A' : 'B') : null; });
     if (!out.m1) out.m1 = out.zestek ? ccOther(out.zestek) : 'A';
     if (!out.zestek) out.zestek = ccOther(out.m1);
     if (!out.dash) out.dash = out.zestek;
+    if (!out.pdm) out.pdm = out.zestek;
+    // The BCM sends only its own frames, which no route names: it sits with the PDM it feeds.
+    out.bcm = out.pdm;
     return out;
 }
 
 function ccAnalyze(opts) {
     var z = opts.zestek || null, iso = opts.isolator || null, m1 = opts.m1 || null, dash = opts.dash || null;
+    var pdm = opts.pdm || null, bcm = opts.bcm || null;
     var findings = [], sides, inferred = false;
     if (iso) {
-        var guess = ccInferSides(z, iso, m1, dash);
+        var guess = ccInferSides(z, iso, m1, dash, pdm);
         sides = Object.assign({}, guess, opts.sides || {});
         inferred = !opts.sides;
-    } else sides = { m1: 'A', zestek: 'A', dash: 'A' };
+    } else sides = { m1: 'A', zestek: 'A', dash: 'A', pdm: 'A', bcm: 'A' };
     function add(level, title, text, ids, fix) { findings.push({ level: level, title: title, text: text || '', ids: ids || [], fix: fix || null }); }
-    var DEV = { m1: 'M1', zestek: 'Zestek wheel', dash: 'Dash LCD' };
+    var DEV = { m1: 'M1', zestek: 'Zestek wheel', dash: 'Dash LCD', pdm: 'PDM', bcm: 'BCM', isolator: 'CANisolator' };
 
     // ---- Who sends each frame, and on which side -------------------------------------------------------------------------
     var frames = {};
@@ -140,6 +149,16 @@ function ccAnalyze(opts) {
     });
     if (iso) iso.gens.forEach(function (g) {
         if (g.on) { var f = frame(g.id, g.ext); f.senders.push({ dev: 'isolator', side: g.bus, what: 'CANisolator generated frame “' + g.name + '”' }); f.length = g.len; }
+    });
+    if (bcm) bcm.frames.forEach(function (bf) {
+        var f = frame(bf.id, bf.ext);
+        f.senders.push({ dev: 'bcm', side: sides.bcm, what: 'BCM ' + bf.name + (bf.periodMs ? ' (every ' + bf.periodMs + ' ms)' : '') });
+        f.length = bf.length;
+    });
+    if (pdm) pdm.sends.forEach(function (pf) {
+        if (pf.bus !== 0) return;
+        var f = frame(pf.id, pf.ext);
+        f.senders.push({ dev: 'pdm', side: sides.pdm, what: 'PDM transmit “' + pf.name + '”' + (pf.rateHz ? ' (' + pf.rateHz + ' Hz)' : '') });
     });
     function sendersOf(id, ext) { var f = frames[ccFrameKey(id, ext)]; return f ? f.senders : []; }
 
@@ -167,6 +186,16 @@ function ccAnalyze(opts) {
     });
     if (z) z.inputs.forEach(function (f) {
         readers.push({ dev: 'zestek', side: sides.zestek, id: f.id, ext: f.ext, bits: f.bits, name: f.name, detail: 'wheel input ' + (f.index + 1) });
+    });
+    if (pdm) pdm.receives.forEach(function (pf) {
+        if (pf.bus !== 0) return;
+        pf.signals.forEach(function (sg) {
+            readers.push({ dev: 'pdm', side: sides.pdm, id: pf.id, ext: pf.ext, bits: sg.bits, name: sg.name,
+                           detail: sg.users.length ? 'used by ' + sg.users.join(', ') : 'not used in the PDM project', used: sg.users.length > 0, ref: sg });
+        });
+        var used = pf.signals.filter(function (sg) { return sg.users.length; });
+        frame(pf.id, pf.ext).receivers.push({ dev: 'pdm', side: sides.pdm, what: (used.length ? used.map(function (sg) { return sg.name; }).join(', ') : 'nothing used') +
+            ' (' + used.length + ' of ' + pf.signals.length + ' signal' + (pf.signals.length === 1 ? '' : 's') + ' used)' });
     });
 
     /** Transform copy steps on the way from `from` to `to` that copy bits of frame (id, ext) into another frame. */
@@ -389,12 +418,92 @@ function ccAnalyze(opts) {
         }
     }
 
+    // ---- PDM: what it reads must reach it, with the sender's bits and scaling ------------------------------------------------
+    if (pdm) {
+        pdm.receives.forEach(function (pf) {
+            if (pf.bus !== 0) return;
+            var label = 'PDM ' + ccHex(pf.id, pf.ext);
+            var snd = sendersOf(pf.id, pf.ext).filter(function (x) { return x.dev !== 'pdm'; });
+            if (!snd.length) {
+                add('warn', 'The PDM reads ' + ccHex(pf.id, pf.ext) + ', which no known device sends', pf.signals.map(function (sg) { return sg.name; }).join(', ') + '.', [pf.id]);
+                return;
+            }
+            var p = path(pf.id, pf.ext, snd[0].side, sides.pdm);
+            var usedSigs = pf.signals.filter(function (sg) { return sg.users.length; });
+            if (!p.ok) add(usedSigs.length ? 'bad' : 'warn', label + ' does not reach the PDM', snd[0].what + ' on bus ' + snd[0].side + '; ' + p.how + '.', [pf.id]);
+            var bf = bcm && snd.some(function (x) { return x.dev === 'bcm'; }) ? bcm.frames.filter(function (x) { return x.id === pf.id && x.ext === pf.ext; })[0] : null;
+            if (!bf) return;
+            pf.signals.forEach(function (sg) {
+                var key = sg.bits.map(cbKey).sort().join(',');
+                var same = bf.signals.filter(function (b) { return b.bits.map(cbKey).sort().join(',') === key; })[0];
+                var named = bf.signals.filter(function (b) { return b.name === sg.name; })[0];
+                if (same && named && named !== same) {
+                    add(sg.users.length ? 'bad' : 'warn', label + ' ' + sg.name + ' reads the BCM’s ' + same.name,
+                        'The PDM’s “' + sg.name + '” is at ' + cbRange(sg.bits) + ' (start ' + sg.start + '), which is where the BCM sends ' + same.name +
+                        '; the BCM sends ' + named.name + ' at ' + cbRange(named.bits) + ' (start ' + named.start + ').', [pf.id]);
+                    return;
+                }
+                if (same) {
+                    var off = Math.abs(same.factor - sg.factor) > 1e-6 * Math.max(1, Math.abs(same.factor)) || Math.abs(same.offset - sg.offset) > 1e-6;
+                    if (same.length > 8 && same.intel !== pf.intel) {
+                        add('bad', label + ' ' + sg.name + ': byte order differs from the BCM', 'The BCM sends ' + same.name + ' ' + (same.intel ? 'Intel (little endian)' : 'Motorola (big endian)') +
+                            '; the PDM frame is set to ' + (pf.intel ? 'little' : 'big') + ' endian, so it reads the bytes swapped.', [pf.id]);
+                    } else if (off) {
+                        add('warn', label + ' ' + sg.name + ': scaling differs from the BCM', 'The BCM sends ' + same.name + ' × ' + same.factor + (same.offset ? ' + ' + same.offset : '') +
+                            (same.unit ? ' ' + same.unit : '') + '; the PDM reads it × ' + sg.factor + (sg.offset ? ' + ' + sg.offset : '') + '.', [pf.id]);
+                    }
+                    return;
+                }
+                var over = bf.signals.filter(function (b) { return ccOverlap(b.bits, sg.bits).length; });
+                add(sg.users.length ? 'bad' : 'warn', label + ' ' + sg.name + ' does not match the BCM’s signals',
+                    'The PDM reads ' + cbRange(sg.bits) + ' (start ' + sg.start + ', ' + sg.length + ' bit' + (sg.length === 1 ? '' : 's') + ', ' + (pf.intel ? 'little' : 'big') + ' endian)' +
+                    (over.length ? ', which covers part of ' + over.map(function (b) { return b.name + ' (' + cbRange(b.bits) + ')'; }).join(', ') : ', where the BCM sends nothing') + '.', [pf.id]);
+            });
+        });
+        pdIssues(pdm).forEach(function (i) { add(i.level, i.title, i.text, []); });
+    }
+
+    // ---- BCM: who reads its frames ------------------------------------------------------------------------------------------
+    if (bcm) {
+        bcm.frames.forEach(function (bf) {
+            var hex = ccHex(bf.id, bf.ext);
+            var users = {}, any = false;
+            readers.forEach(function (rd) {
+                if (rd.id !== bf.id || rd.ext !== bf.ext || rd.side === null || !path(bf.id, bf.ext, sides.bcm, rd.side).ok) return;
+                any = true;
+                if (rd.dev === 'pdm' && !rd.used) return;
+                bf.signals.forEach(function (b) { if (ccOverlap(b.bits, rd.bits).length) (users[b.name] = users[b.name] || []).push(DEV[rd.dev] || rd.dev); });
+            });
+            var unused = bf.signals.filter(function (b) { return !users[b.name]; }).map(function (b) { return b.name; });
+            var dimNote = bf.id === 0x6F1 && z && !users.Dim_Request && !z.inputs.some(function (f) { return f.id === bf.id && f.ext === bf.ext; })
+                ? ' The wheel file has no input on it either. If the wheel’s headlight dimming reads it, export the wheel’s settings again from Zestek Workstation ' +
+                  'and import the file here, so Car Config can check it.' : '';
+            if (!any) add('warn', 'Nothing reads BCM ' + hex + ' ' + bf.name, 'No device with a config here reads it' + (z ? '.' : ' (no wheel file loaded).') + dimNote, [bf.id]);
+            else if (unused.length === bf.signals.length) add('info', 'BCM ' + hex + ' ' + bf.name + ': nothing here uses its signals',
+                'The PDM receives it but no block reads its signals.' + dimNote, [bf.id]);
+            else if (dimNote) add('info', 'The wheel file doesn’t show it reading ' + hex + ' Dim_Request', dimNote.trim(), [bf.id]);
+        });
+    }
+
+    // ---- Two devices sending one ID on one bus ------------------------------------------------------------------------------
+    Object.keys(frames).forEach(function (k) {
+        var f = frames[k], bySide = {};
+        f.senders.forEach(function (x) { (bySide[x.side] = bySide[x.side] || []).push(x); });
+        Object.keys(bySide).forEach(function (side) {
+            var devs = bySide[side].map(function (x) { return x.dev; }).filter(function (d, i, a) { return a.indexOf(d) === i; });
+            if (devs.length > 1) add('bad', ccHex(f.id, f.ext) + ' is sent by ' + devs.length + ' devices on ' + (iso ? 'bus ' + side : 'the bus'),
+                bySide[side].map(function (x) { return x.what; }).join(', ') + '. Readers get both devices’ frames mixed together; give one of them another ID.', [f.id]);
+        });
+    });
+
     // ---- Bus speeds: every device on a bus must use its bit rate ----------------------------------------------------------
     var speeds = [];
     if (iso) ['A', 'B'].forEach(function (b, i) { speeds.push({ dev: 'isolator', side: b, kbit: ccKbit(iso.bitRates[i]), what: 'CANisolator bus ' + b }); });
     if (m1 && m1.busRates) speeds.push({ dev: 'm1', side: iso ? sides.m1 : 'A', kbit: ccKbit(m1.busRates['CAN Bus 2']), what: 'M1 CAN Bus 2' });
     if (z) speeds.push({ dev: 'zestek', side: iso ? sides.zestek : 'A', kbit: ccKbit(z.bitRate), what: 'Zestek wheel' });
     if (dash) speeds.push({ dev: 'dash', side: iso ? sides.dash : 'A', kbit: ccKbit(dash.bitRate), what: 'Dash LCD' });
+    if (pdm) speeds.push({ dev: 'pdm', side: iso ? sides.pdm : 'A', kbit: ccKbit(pdm.bitRates[0]), what: 'PDM CAN1' });
+    if (bcm) speeds.push({ dev: 'bcm', side: iso ? sides.bcm : 'A', kbit: ccKbit(bcm.bitRate), what: 'BCM' });
     ['A', 'B'].forEach(function (b) {
         var on = speeds.filter(function (x) { return x.side === b && x.kbit !== null; });
         var ref = on.filter(function (x) { return x.dev === 'isolator'; })[0] || on[0];

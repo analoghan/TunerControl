@@ -18,8 +18,8 @@
  *                   canNetworks: [CAN networks, see harness/harness-can.js] }
  *   runs           saved analysis runs (tuning history): tool ('ve' | 'transient' | 'knock' | 'fuel-pressure' | 'log-health' | 'ignition' | 'cl-period' | 'pulls'), the log, the tune
  *                  that was in the ECU, and the run's settings, summary and detail (JSON); id is a random UUID
- *   device_configs configuration files of other devices in the car (car-config/ page): kind 'zestek' (Zestek .zscp) or
- *                  'isolator' (CANisolator settings JSON); id = SHA-256 of JSON.stringify(data), so the same file is stored once
+ *   device_configs configuration files of other devices in the car (car-config/ page): kind 'zestek' (Zestek .zscp),
+ *                  'isolator' (CANisolator settings JSON) or 'pdm' (APEX PDM16 .pdmproj); id = SHA-256 of JSON.stringify(data), so the same file is stored once
  * View
  *   cell_values    cells joined with tune and item names — the easiest table for ad-hoc SQL
  */
@@ -438,7 +438,7 @@ TuneStore.prototype.exportBackup = function () {
 
 // --- Device configs (car-config/ page) ---------------------------------------------------------------------
 
-var DEVICE_KINDS = ['zestek', 'isolator'];
+var DEVICE_KINDS = ['zestek', 'isolator', 'pdm'];
 
 function deviceRecord(r, full) {
     var rec = { id: r.id, kind: r.kind, name: r.name, fileName: r.file_name, saved: r.saved, imported: r.imported, note: r.note || '' };

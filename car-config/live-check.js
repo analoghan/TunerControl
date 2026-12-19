@@ -2,10 +2,11 @@
  * car-config/live-check.js — What the buses carry (the CANisolator's ID sniffer, through live-link.js or a stored capture) against
  * what the settings files expect. Needs can-bits.js, isolator-config.js, car-check.js.
  *
- *   lcCheck({ result, zestek, isolator, m1, dash }, capture) → { rows, others, findings, seconds }
+ *   lcCheck({ result, zestek, isolator, m1, dash, pdm, bcm }, capture) → { rows, others, findings, seconds }
  *     result  = ccAnalyze(): frames with senders / receivers and the bus sides
  *     capture = { buses: [[{ id, ext, hz, len, data, age }], [...]] }   index 0 = bus A, 1 = bus B (the sniffer's table)
- *     rows    = [{ id, ext, bus, expected, seen: { bus, hz, len, data } | null, level, notes: [] }]  one per frame a config names
+ *     rows    = [{ id, ext, bus, expected, seen: { bus, hz, len, data } | null, level, notes: [], decoded }]  one per frame a config names;
+ *               decoded = the BCM's frames read out ("Slow · parked · fault OK"), needs dbc-read.js
  *     others  = [{ id, ext, bus, hz, len, verdict }]   frames on the buses no config names, and what the isolator does with them
  *
  * The sniffer lists frames the isolator RECEIVES on each bus, so a frame is expected on its sender's side; frames the isolator builds
@@ -13,6 +14,41 @@
  */
 
 var LC_STALE_MS = 3000;     // the sniffer greys out IDs not seen for 3 s
+
+/** "0102AB" (sniffer data) → [1, 2, 171] */
+function lcBytes(hex) {
+    var out = [], t = String(hex || '').replace(/[^0-9a-f]/gi, '');
+    for (var i = 0; i + 1 < t.length; i += 2) out.push(parseInt(t.substr(i, 2), 16));
+    return out;
+}
+
+/** The BCM's frames in words, and anything in them that needs a look. → { text, problems: [text] } */
+function lcBcmDecode(bf, data) {
+    var v = {}, problems = [];
+    bf.signals.forEach(function (sg) { v[sg.name] = dbcValue(sg, data); });
+    function label(name) {
+        var sg = bf.signals.filter(function (x) { return x.name === name; })[0];
+        var r = v[name];
+        return sg && sg.values && sg.values[String(r)] !== undefined ? sg.values[String(r)] : r;
+    }
+    var parts = [];
+    if ('Wiper_Mode' in v) {
+        parts.push('mode ' + label('Wiper_Mode') + (v.Wiper_Mode === 1 && v.Int_Delay !== null ? ' (step ' + v.Int_Step + ', ' + v.Int_Delay.toFixed(1) + ' s)' : ''));
+        ['Stalk_Flick', 'Stalk_Wash'].forEach(function (n) { if (v[n]) parts.push(n.replace('Stalk_', '').toLowerCase() + ' held'); });
+        parts.push(v.Motor_Parked ? 'parked' : 'not parked');
+        if (v.Supply_Voltage !== null) parts.push(v.Supply_Voltage.toFixed(1) + ' V');
+        if (v.Fault_Code) problems.push('fault ' + v.Fault_Code + ' ' + label('Fault_Code'));
+        if (v.Stalk_Fault && !v.Fault_Code) problems.push('Stalk_Fault set');
+        if (v.Firmware_Version !== null) parts.push('firmware ' + v.Firmware_Version);
+    } else if ('Dim_Request' in v) {
+        parts.push(v.Headlamp_Dip_On ? 'dipped beam on' : v.Sidelights_Only ? 'sidelights only' : v.Lights_Switch_On ? 'lights switch on' : 'lights off');
+        parts.push('dim request ' + (v.Dim_Request ? 'on' : 'off'));
+        if (v.Dipstat_V !== null) parts.push('DIPSTAT ≈ ' + v.Dipstat_V.toFixed(1) + ' V');
+    } else {
+        bf.signals.slice(0, 6).forEach(function (sg) { parts.push(sg.name + ' ' + v[sg.name]); });
+    }
+    return { text: parts.concat(problems).join(' · '), problems: problems };
+}
 
 function lcLastByte(bits) {
     var m = -1;
@@ -22,6 +58,7 @@ function lcLastByte(bits) {
 
 function lcCheck(opts, capture) {
     var res = opts.result, z = opts.zestek || null, iso = opts.isolator || null, m1 = opts.m1 || null, dash = opts.dash || null;
+    var pdm = opts.pdm || null, bcm = opts.bcm || null;
     var out = { rows: [], others: [], findings: [] };
     if (!res || !capture || !capture.buses) return out;
     var live = [{}, {}];
@@ -45,6 +82,9 @@ function lcCheck(opts, capture) {
     if (m1) m1.signals.forEach(function (s) { if (!iso || s.bus === 'CAN Bus 2') needs(s.id, s.ext, s.bits, 'the M1 (' + s.title + ')'); });
     if (dash) dash.signals.forEach(function (s) { if (!s.optional) needs(s.id, false, s.bits, 'the dash (' + s.name + ')'); });
     if (z) z.inputs.forEach(function (f) { needs(f.id, f.ext, f.bits, 'the wheel (' + f.name + ')'); });
+    if (pdm) pdm.receives.forEach(function (f) {
+        if (f.bus === 0) f.signals.forEach(function (sg) { if (sg.users.length) needs(f.id, f.ext, sg.bits, 'the PDM (' + sg.name + ')'); });
+    });
     if (iso) iso.routes.forEach(function (r) {
         if (!r.transform || r.action !== 'pass') return;
         r.transform.ops.forEach(function (op, k) {
@@ -100,6 +140,23 @@ function lcCheck(opts, capture) {
                 add('warn', ccHex(f.id, f.ext) + ': the wheel sends ' + s.len + ' bytes, its file says ' + zs.size,
                     'The wheel may run other settings than the .zscp Car Config checks. Load the wheel’s current settings, or send this file to it.', [f.id]);
             }
+            var bf = bcm && snd.some(function (x) { return x.dev === 'bcm'; }) ? bcm.frames.filter(function (x) { return x.id === f.id && x.ext === !!f.ext; })[0] : null;
+            if (bf && typeof dbcValue === 'function') {
+                var dec = lcBcmDecode(bf, lcBytes(s.data));
+                row.decoded = dec.text;
+                if (dec.problems.length) {
+                    if (row.level === 'ok') row.level = 'warn';
+                    add('warn', 'BCM ' + ccHex(f.id, f.ext) + ' reports ' + dec.problems.join(', '),
+                        'Read from the frame the sniffer saw last. The BCM’s USB console (`status`) shows which input it is.', [f.id]);
+                }
+                // Sent every periodMs and on every change, so it never arrives much slower than that.
+                if (bf.periodMs && s.hz && s.hz < 1000 / bf.periodMs * 0.7) {
+                    if (row.level === 'ok') row.level = 'warn';
+                    row.notes.push('the BCM sends every ' + bf.periodMs + ' ms (' + (1000 / bf.periodMs) + ' Hz)');
+                    add('warn', ccHex(f.id, f.ext) + ' arrives at ' + s.hz.toFixed(1) + ' Hz, the BCM sends ' + (1000 / bf.periodMs) + ' Hz',
+                        'Frames are being lost (bus errors, no ACK) or the BCM runs other firmware.', [f.id]);
+                }
+            }
             if (zs && z.sendRate && s.hz && Math.abs(s.hz - z.sendRate) > z.sendRate * 0.3) {
                 if (row.level === 'ok') row.level = 'warn';
                 row.notes.push('the wheel’s file says ' + z.sendRate + ' Hz');
@@ -137,4 +194,4 @@ function lcCheck(opts, capture) {
     return out;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { lcCheck: lcCheck };
+if (typeof module !== 'undefined' && module.exports) module.exports = { lcCheck: lcCheck, lcBcmDecode: lcBcmDecode, lcBytes: lcBytes };

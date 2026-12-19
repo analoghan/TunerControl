@@ -1,7 +1,8 @@
 /**
  * fixtures-car-config.js — Small synthetic Car Config inputs shared by test-car-config.js and test-car-config-ui.js: a Zestek
- * wheel like the Aston's, a CANisolator settings file and an M1 model (ccM1 shape). Not a test itself (run-all skips it).
- *   require('./fixtures-car-config.js')(C) with C = a vm context holding can-bits.js → { field, empty, zscp, isolator, m1, m1WithMessages }
+ * wheel like the Aston's, a CANisolator settings file, an M1 model (ccM1 shape) and an APEX PDM16 project. Not a test itself (run-all skips it).
+ *   require('./fixtures-car-config.js')(C) with C = a vm context holding can-bits.js (and pdm-config.js for pdmProject)
+ *   → { field, empty, zscp, isolator, m1, m1WithMessages, pdmProject }
  */
 
 'use strict';
@@ -79,5 +80,45 @@ module.exports = function (C) {
         return m;
     }
 
-    return { field: field, empty: empty, zscp: zscp, isolator: isolator, m1: m1, m1WithMessages: m1WithMessages };
+    // ---- A small APEX PDM16 project (pdm-config.js) ------------------------------------------------------------------------
+    function src(id, link) { return { SourceObjectID: id || 0, OutputLinkID: link || 0, sourceOutputLink: null }; }
+    function rxVar(id, name, start, len, factor, timeout) {
+        return { StartBit: start, BitLength: len, Offset: 0, Multiplier: factor || 1, DisplayUnit: '-', TimeOutMs: String(timeout || 5000), FallbackValue: 0,
+                 DataFormat: len === 1 ? 2 : 1, ObjectID: id, OwnerTab: 0, Name: name };
+    }
+    function value(id, name, from) { return { ValueSource: src(from), ConstantOffset: 0, Multiplier: 1, ObjectID: id, OwnerTab: 1, Name: name, ClassType: 8 }; }
+    function output(id, name, pin, fuse, trig, link, tab) {
+        return { OutputPin: pin, FuseCurrent: fuse, TriggerMode: 0, Trigger: src(trig, link), RetryAttempts: 3, SoftStart: false, ObjectID: id, OwnerTab: tab === undefined ? 1 : tab, Name: name, ClassType: 1 };
+    }
+    function wiper(id, name, srcs, tab) {
+        var w = { RunTillPark: true, Braking: true, BrakingStartDelay: 0.5, IntermittentDelayTime: 3, WashWipeTimeWipers: 5, WashWipeTimeWashers: 2,
+                  ObjectID: id, OwnerTab: tab === undefined ? 1 : tab, Name: name, ClassType: 6 };
+        C.PD_WIPER_SOURCES.forEach(function (s) { w[s[1]] = src(srcs[s[0]]); });
+        return w;
+    }
+
+    /** Wipers from the BCM's 0x6F0 on CAN1; opts: park (connect Motor_Parked), timeout, slowStart (Stalk_Slow start bit), extra (leftover module) */
+    function pdmProject(opts) {
+        opts = opts || {};
+        var objs = [
+            { CAN1Baud: 500000, CAN2Baud: 1000000, CAN1ResistorEnabled: false, CAN2ResistorEnabled: false, Pages: [{ ID: 0, Name: 'Main' }, { ID: 1, Name: 'Wipers' }],
+              ObjectID: 1, OwnerTab: 0, Name: 'System Stats FW', ClassType: 7 },
+            { CANID: 0x6F0, LittleEndian: true, CANBus: 0, IsExtended: false, ObjectID: 52, OwnerTab: 0, Name: 'CB1:0x6F0', ClassType: 9,
+              Variables: [rxVar(28, 'Stalk_Slow', opts.slowStart === undefined ? 2 : opts.slowStart, 1, 1, opts.timeout), rxVar(32, 'Stalk_Fast', 3, 1, 1, opts.timeout),
+                          rxVar(36, 'Motor_Parked', 7, 1, 1, opts.timeout), rxVar(39, 'Int_Delay', 16, 8, opts.delayFactor || 0.1)] },
+            { CANID: 0x659, LittleEndian: false, CANBus: 0, IsExtended: false, ObjectID: 59, OwnerTab: 0, Name: 'CB1:0x659', ClassType: 9,
+              Variables: [rxVar(58, 'Vehicle_Speed', 32, 16, 0.1)] },
+            value(56, 'V_Stalk_Slow', 28), value(55, 'V_Stalk_Fast', 32), value(60, 'V_Speed', 58), value(61, 'V_Park', 36),
+            wiper(78, 'AstonWipers', { slow: 56, fast: 55, speed: 60, park: opts.park ? 61 : 0 }),
+            output(29, 'SlowWiperPwr', 'A5', 7, 78, 1), output(30, 'FastWiperPwr', 'A7', 15, 78, 2), output(63, 'WasherMotor', 'A6', 15, 78, 4),
+            { CANBus: 0, IDFormat: 0, MessageID: 0x168, SendMode: 0, SendFrequencyHz: 50, ObjectID: 91, OwnerTab: 0, Name: 'CB1:0x168', ClassType: 10,
+              Variables: [{ Enabled: true, StartBit: 9, BitLength: 1, LittleEndian: true, IsSigned: false, Multiplier: 1, Offset: 0, TriggerSource: src(56), Name: 'SlowOut' }] }
+        ];
+        if (opts.extra) objs.push({ Type: 1, SourcePin: '0', Pullup: 2, ObjectID: 11, OwnerTab: 0, Name: 'Wiper SlowMode Tr', ClassType: 3 },
+                                  { Type: 1, SourcePin: 'A12', Pullup: 1, ObjectID: 26, OwnerTab: 0, Name: 'Wiper Park Switch', ClassType: 3 },
+                                  wiper(31, 'Wiper Module', { slow: 11, park: 26 }, 0), output(65, 'Wipers Slow', 'A5', 7, 31, 1, 0));
+        return { ObjectVersion: 1, Objects: objs };
+    }
+
+    return { field: field, empty: empty, zscp: zscp, isolator: isolator, m1: m1, m1WithMessages: m1WithMessages, pdmProject: pdmProject };
 };

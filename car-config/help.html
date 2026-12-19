@@ -39,13 +39,21 @@
         (<code>car-config/dash-map.js</code>) generated from the dash project's README tables and CAN speed:
         <code>node tools/sync-dash-map.js</code> after changing them. Signals the README marks "only for …" (the knock trims of
         cylinders 9–12) are optional: when they can't reach the dash it's a note, not a problem.</li>
+      <li><b>APEX PDM16</b>: the <code>.pdmproj</code> project the Visual Designer saves (it is JSON). Car Config reads its CAN frames (CAN1
+        is the bus checked; CAN2 is not on the isolator's buses), its inputs and outputs with their pins and fuses, and its wiper modules,
+        tracing each wiper input back through value blocks to the CAN signal or pin it comes from. The <b>PDM</b> section lists them.</li>
+      <li><b>Aston CAN BCM</b>: the custom wiper-stalk and lighting module. Its frames (<code>0x6F0</code> WiperStalkStatus every 20 ms,
+        <code>0x6F1</code> BodyLightingStatus every 100 ms) are kept in <code>car-config/bcm-map.js</code>, generated from the BCM project's
+        <code>wiper_stalk.dbc</code>: run <code>node tools/sync-bcm-map.js</code> after changing the DBC.</li>
     </ul>
     <p>Imported files are stored once each (the same file imported twice is kept once), with the TunerControl server or in this
       browser, and are included in Backup &amp; restore.</p>
 
     <h2>Buses</h2>
     <p>The CANisolator joins two buses, A and B. Car Config works out which side each device is on from the routes: a route
-      <code>A → B</code> for the M1's frames puts the M1 on A. If that guess is wrong (few routes), choose the sides yourself under the sources.</p>
+      <code>A → B</code> for the M1's frames puts the M1 on A. The PDM's side comes from the M1 frames it reads (0x659 vehicle speed through
+      the gauge route puts it with the wheel), and the BCM is put with the PDM it feeds (no route names its frames). If a guess is wrong
+      (few routes), choose the sides yourself under the sources.</p>
 
     <h2>Bit numbering</h2>
     <p>Every device numbers bits differently. Car Config converts them all to bytes counted from 0 (<code>B0</code> = first data byte) and
@@ -54,6 +62,8 @@
       <li><b>Zestek</b> positions and <b>M1 "Big Endian"</b> start bits count from the most significant bit of byte 0: position 0 = B0 bit 7,
         position 11 = B1 bit 4. That is why the wheel's 16 bits of <code>0x178</code> land on FIRMWARE10–25 in order.</li>
       <li><b>CANisolator</b> fields follow DBC files (Motorola: start = highest bit; Intel: start = lowest bit).</li>
+      <li><b>APEX PDM</b> little-endian signals are DBC Intel (the BCM's frames); big-endian ones count like the M1 (0x659 start 32,
+        16 bits = B4–B5, the bytes the dash reads too).</li>
     </ul>
 
     <h2>The wheel picture</h2>
@@ -88,6 +98,13 @@
       <li><b>Blocked</b>: a frame a device needs is dropped by a route or the default.</li>
       <li><b>Reads bits nobody sends</b>, <b>outputs on no button</b>, <b>the same output on two controls</b>, and keys in <b>OEM Adapter</b>
         mode (Zestek's notes say a press then broadcasts 0x121 on the wheel's bus).</li>
+      <li><b>PDM against the BCM</b>: every signal the PDM reads from 0x6F0/0x6F1 must sit on the bits the BCM sends, in the same byte order
+        and scaling; a signal on another field's bits (Stalk_Slow read from Flick's bit) is a problem when something in the project uses it.</li>
+      <li><b>PDM project</b>: an output pin owned by more than one block, an input pin read by several blocks, more than one wiper module
+        (left over after rebuilding it), a wiper module with run-till-park or braking but no park input, and CAN inputs of the wipers with
+        long timeouts (the PDM holds the last value until the timeout, then uses the fallback; the BCM's wiring guide wants 100 ms).</li>
+      <li><b>BCM frames nobody uses</b>, and whether the wheel's file reads <code>0x6F1</code> Dim_Request for its headlight dimming.</li>
+      <li><b>One ID sent by two devices</b> on the same bus.</li>
     </ul>
     <div class="tip">Car Config compares settings files; it does not see the buses. A frame from a device with no config here (ABS, body
       modules) shows the isolator route's note as its sender. Confirm a finding with the CANisolator's ID sniffer or frame monitor before
@@ -124,6 +141,12 @@
       <li><b>Button test</b> uses the tool's frame monitor to watch the wheel's frame as the isolator receives it and the frame the isolator
         sends to the M1. Press each button: it shows whether the press reached the M1's bus, and how often. Bits that change but belong to no
         output point to the wheel running other settings. The tool's own monitor filters come back when the test stops.</li>
+      <li><b>BCM frames</b> in the bus check are read out (wiper mode, park, supply voltage, firmware; headlights and dim request), with
+        a warning for a fault code or a rate well below the BCM's 50 Hz / 10 Hz.</li>
+      <li><b>Stalk test</b> (with the BCM ticked) watches the BCM's frames with the frame monitor. Work the stalk through Off, Intermittent,
+        Slow and Fast, flick and wash, turn the intermittent knob through its detents and switch the lights on and off: each one seen is
+        ticked, with the PDM wiper input it drives. It also reports the longest gap between 0x6F0 frames against the PDM's 100 ms failsafe,
+        skipped alive counts and any faults. It can't run together with the button test (both use the monitor).</li>
     </ul>
 
     <h2>Harness</h2>
@@ -139,8 +162,8 @@
       each of them.</p>
 
     <h2>Compare versions</h2>
-    <p>Stored files → <b>Compare…</b> shows what changed between two versions of the wheel or isolator settings: routes are matched by
-      ID and direction, so inserting a route doesn't make the rest look changed.</p>
+    <p>Stored files → <b>Compare…</b> shows what changed between two versions of the wheel, isolator or PDM settings: routes are matched by
+      ID and direction, so inserting a route doesn't make the rest look changed; PDM blocks are matched by page and name.</p>
 
     <h2>Export DBC</h2>
     <p>Writes a DBC of the wheel's frames (each output and LED input by its Zestek name) and the M1's receive messages (named after the wheel

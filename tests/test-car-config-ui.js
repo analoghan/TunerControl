@@ -233,6 +233,43 @@ test('harness: the CAN network from a stored harness system', function () {
     });
 });
 
+test('PDM project and BCM: imported, its wiper module and outputs shown, checks, stalk test', function () {
+    byId('pdm-file').files = [file('Aston2026-12-18_v2.pdmproj', F.pdmProject({ extra: true }))];
+    return byId('pdm-file').fire('change').then(function () { return until(function () { return st().pdm; }, 'pdm'); }).then(function () {
+        assert.strictEqual(st().pdm.rec.name, 'Aston2026-12-18_v2');
+        assert.ok(/2 CAN frames received, 1 sent/.test(els['pdm-hint'].textContent), els['pdm-hint'].textContent);
+        assert.ok(/0x6F0 WiperStalkStatus/.test(els['bcm-hint'].textContent));
+        vm.runInContext('state.settings.sides = null; analyze();', ctx);
+        var f = strip(els.findings.innerHTML);
+        assert.ok(/Wiper module “AstonWipers” has no park input/.test(f), f);
+        assert.ok(/PDM output A5 is used by 2 output blocks/.test(f));
+        assert.strictEqual(els['pdm-section'].hidden, false);
+        var pdm = strip(els['pdm-body'].innerHTML);
+        assert.ok(/Slow V_Stalk_Slow ← CAN1 0x6F0 Stalk_Slow \(BCM\)/.test(pdm), pdm);
+        assert.ok(/Park position not connected/.test(pdm));
+        assert.ok(/A5 SlowWiperPwr Wipers 7 A AstonWipers slow motor A5 Wipers Slow Main 7 A/.test(pdm), pdm);
+        var ft = strip(els['frames-table'].innerHTML); assert.ok(/BCM \(bus B\) : BCM WiperStalkStatus/.test(ft), ft.slice(ft.indexOf('0x6F0'), ft.indexOf('0x6F0') + 200));
+        assert.strictEqual(vm.runInContext('state.result.sides.pdm', ctx), 'B');
+        // The stalk test watches the BCM's frames on its bus.
+        assert.strictEqual(els['st-block'].hidden, false);
+        tool.got = [];
+        return byId('st-start').fire('click');
+    }).then(function () { return wait(5); }).then(function () {
+        var mon = tool.got.filter(function (x) { return x.t === 'monitor'; })[0];
+        assert.ok(mon && mon.on && mon.filters.length === 1 && mon.filters[0].where === 2 && mon.filters[0].first === 0x6F0, JSON.stringify(mon));
+        assert.strictEqual(els['bt-start'].disabled, true, 'no button test while the stalk test runs');
+        toolSays({ t: 'frames', lost: 0, frames: [[0, 2, 0x6F0, 0, '01001E00007C0001'], [0.02, 2, 0x6F0, 0, '04021E00007C0101']] });
+        var text = strip(els['st-result'].innerHTML);
+        assert.ok(/2 of 9 done/.test(text), text);
+        assert.ok(/Slow ✓ seen AstonWipers slow/.test(text), text);
+        return byId('st-start').fire('click');
+    }).then(function () {
+        assert.ok(tool.got.some(function (x) { return x.t === 'monitor' && !x.on; }), 'stops the monitor');
+        var d = st().devices.filter(function (x) { return x.kind === 'pdm'; });
+        assert.ok(/APEX PDM16/.test(strip(els['files-table'].innerHTML)) && d.length === 1);
+    });
+});
+
 test('compare two isolator versions and export a DBC', function () {
     var iso = st().devices.filter(function (d) { return d.kind === 'isolator'; });
     assert.strictEqual(iso.length, 3);

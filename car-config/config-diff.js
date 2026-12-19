@@ -1,11 +1,11 @@
 /**
- * car-config/config-diff.js — What changed between two versions of a Zestek wheel or CANisolator settings file.
- * Needs can-bits.js, zestek-config.js, isolator-config.js.
+ * car-config/config-diff.js — What changed between two versions of a Zestek wheel, CANisolator settings or APEX PDM project file.
+ * Needs can-bits.js, zestek-config.js, isolator-config.js, pdm-config.js.
  *
  * Each file is flattened into named settings ("Output 3", "Route 0x178 B → A", "Transform “x” step 2"…) with a one-line value,
  * so moving a route down the table or renumbering does not show as everything changing; then the two lists are compared.
  *
- *   cdFlatZestek(model) / cdFlatIsolator(model) → [{ section, key, value }]
+ *   cdFlatZestek(model) / cdFlatIsolator(model) / cdFlatPdm(model) → [{ section, key, value }]
  *   cdCompare(kind, modelA, modelB)             → [{ section, key, before, after, change: 'added' | 'removed' | 'changed' }]
  */
 
@@ -76,8 +76,39 @@ function cdFlatIsolator(m) {
     return out;
 }
 
+/** PDM blocks are keyed by page and name (their object IDs change when a block is re-created). */
+function cdFlatPdm(m) {
+    var out = [], seen = {};
+    function add(section, key, value) {
+        var k = section + '|' + key;
+        if (seen[k]) key += ' (' + (++seen[k]) + ')'; else seen[k] = 1;
+        out.push({ section: section, key: key, value: value });
+    }
+    function src(x) { return x ? x.text : '—'; }
+    add('Bus', 'CAN1', (m.bitRates[0] / 1000) + ' kbit/s' + (m.termination[0] ? ' · terminated' : ''));
+    add('Bus', 'CAN2', (m.bitRates[1] / 1000) + ' kbit/s' + (m.termination[1] ? ' · terminated' : ''));
+    m.receives.forEach(function (f) {
+        f.signals.forEach(function (sg) {
+            add('CAN receive', pdBusName(f.bus) + ' ' + cbId(f.id, f.ext) + ' ' + sg.name, 'start ' + sg.start + ', ' + sg.length + ' bit' + (sg.length === 1 ? '' : 's') + ' ' +
+                (f.intel ? 'little' : 'big') + ' endian · × ' + sg.factor + (sg.offset ? ' + ' + sg.offset : '') + ' · timeout ' + sg.timeoutMs + ' ms → ' + sg.fallback);
+        });
+    });
+    m.sends.forEach(function (f) {
+        add('CAN transmit', pdBusName(f.bus) + ' ' + cbId(f.id, f.ext), (f.rateHz ? f.rateHz + ' Hz' : 'on change') + ' · ' + f.signals.length + ' signals');
+        f.signals.forEach(function (sg) { add('CAN transmit', pdBusName(f.bus) + ' ' + cbId(f.id, f.ext) + ' ' + sg.name, 'start ' + sg.start + ', ' + sg.length + ' bits ← ' + src(sg.source)); });
+    });
+    m.inputs.forEach(function (i) { add('Inputs', i.page + ' · ' + i.name, 'pin ' + (i.pin || '—') + ' · pull-up ' + i.pullup); });
+    m.outputs.forEach(function (o) { add('Outputs', o.page + ' · ' + o.name, 'pin ' + (o.pin || '—') + ' · ' + o.fuse + ' A · ← ' + src(o.trigger)); });
+    m.wipers.forEach(function (w) {
+        PD_WIPER_SOURCES.forEach(function (x) { if (w.sources[x[0]]) add('Wipers', w.page + ' · ' + w.name + ' · ' + x[2], src(w.sources[x[0]])); });
+        Object.keys(w.settings).forEach(function (k) { add('Wipers', w.page + ' · ' + w.name + ' · ' + k, String(w.settings[k])); });
+    });
+    m.logic.forEach(function (l) { add('Logic', l.page + ' · ' + l.name, l.expression || '—'); });
+    return out;
+}
+
 function cdCompare(kind, a, b) {
-    var flat = kind === 'zestek' ? cdFlatZestek : cdFlatIsolator;
+    var flat = kind === 'zestek' ? cdFlatZestek : kind === 'pdm' ? cdFlatPdm : cdFlatIsolator;
     var fa = flat(a), fb = flat(b), ia = {}, ib = {}, out = [];
     // The row number moves when routes are inserted; compare routes without it.
     function bare(v) { return v.replace(/ · row \d+/, ''); }
@@ -96,5 +127,5 @@ function cdCompare(kind, a, b) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { cdCompare: cdCompare, cdFlatZestek: cdFlatZestek, cdFlatIsolator: cdFlatIsolator };
+    module.exports = { cdCompare: cdCompare, cdFlatZestek: cdFlatZestek, cdFlatIsolator: cdFlatIsolator, cdFlatPdm: cdFlatPdm };
 }

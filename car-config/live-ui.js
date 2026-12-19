@@ -1,6 +1,6 @@
 /**
  * car-config/live-ui.js — Car Config's live sections and the actions that write settings: the bus check and button test through the
- * CANisolator config tool (live-link.js, live-check.js, button-test.js), the harness check (harness-check.js), and "write into a
+ * CANisolator config tool (live-link.js, live-check.js, button-test.js, stalk-test.js), the harness check (harness-check.js), and "write into a
  * copy of the settings" for planner options and finding fixes (isolator-edit.js). Loaded after app.js; uses its globals
  * (state, $, esc, SEV, analyze, refreshDevices, loadDevice, saveSelection, showError, fmtDate).
  */
@@ -11,6 +11,8 @@ var live = {
     checking: false,       // the bus check asked the tool for the sniffer
     test: null,            // button test state (button-test.js)
     testing: false,
+    stalk: null,           // stalk test state (stalk-test.js)
+    stalking: false,
     harness: null,         // hcCheck result
     systems: null
 };
@@ -93,7 +95,12 @@ function renderLiveStatus() {
     var on = live.link && live.link.alive() && live.link.status.connected;
     $('live-sniff').disabled = !on && !live.checking;
     $('live-sniff').textContent = live.checking ? 'Stop checking' : 'Check the buses';
-    $('bt-start').disabled = !on && !live.testing;
+    $('bt-start').disabled = (!on && !live.testing) || live.stalking;
+    var stPossible = !!(state.bcm && state.result && stPlan(state.result, BCM_MAP, null));
+    $('st-block').hidden = !stPossible;
+    $('st-start').disabled = (!on && !live.stalking) || live.testing;
+    $('st-start').textContent = live.stalking ? 'Stop the test' : 'Start the stalk test';
+    $('st-reset').hidden = !live.stalk;
     $('bt-start').textContent = live.testing ? 'Stop the test' : 'Start the button test';
     $('bt-reset').hidden = !live.test;
     var d = boardDiff(), s = live.link && live.link.alive() ? live.link.status : null;
@@ -117,7 +124,7 @@ $('live-board').addEventListener('click', function (e) { if (e.target.id === 'li
 
 function onLive(m) {
     if (m.t === 'status') {
-        if (m.closed) { live.checking = false; live.testing = false; }
+        if (m.closed) { live.checking = false; live.testing = false; live.stalking = false; }
         renderLiveStatus();
     } else if (m.t === 'sniff') {
         live.sniff = m;
@@ -125,6 +132,9 @@ function onLive(m) {
     } else if (m.t === 'frames' && live.testing && live.test) {
         btFeed(live.test, m.frames, m.lost);
         renderButtonTest();
+    } else if (m.t === 'frames' && live.stalking && live.stalk) {
+        stFeed(live.stalk, m.frames, m.lost);
+        renderStalkTest();
     }
 }
 
@@ -154,13 +164,14 @@ function liveFrameRow(r) {
     var s = r.seen;
     return '<tr class="' + (r.level === 'ok' ? '' : 'cc-' + r.level) + '"><td class="mono">' + esc(cbId(r.id, r.ext)) + '</td><td>' + r.bus + '</td><td>' + esc(r.expected) + '</td>' +
         '<td class="num">' + (s ? (s.hz || 0).toFixed(1) : '—') + '</td><td class="num">' + (s ? s.len : '—') + '</td><td class="mono">' + (s ? esc(String(s.data).replace(/(..)(?!$)/g, '$1 ')) : '') + '</td>' +
-        '<td>' + esc(r.notes.join('; ')) + '</td></tr>';
+        '<td>' + esc(r.notes.join('; ')) + (r.decoded ? (r.notes.length ? '<br>' : '') + '<span class="muted">' + esc(r.decoded) + '</span>' : '') + '</td></tr>';
 }
 
 function renderBusCheck() {
     if (!live.sniff || !state.result) return;
     var res = lcCheck({ result: state.result, zestek: state.zestek && state.zestek.model, isolator: state.isolator && state.isolator.model,
-                        m1: state.tune && state.tune.m1, dash: state.dash ? DASH_MAP : null }, live.sniff);
+                        m1: state.tune && state.tune.m1, dash: state.dash ? DASH_MAP : null,
+                        pdm: state.pdm && state.pdm.model, bcm: state.bcm ? BCM_MAP : null }, live.sniff);
     var n = live.sniff.buses[0].length + live.sniff.buses[1].length;
     var html = '<p class="hint">' + n + ' IDs on the buses (bus A ' + live.sniff.buses[0].length + ', bus B ' + live.sniff.buses[1].length + ') · updated ' +
         new Date(live.sniff.at).toLocaleTimeString() + '</p>';
@@ -234,6 +245,49 @@ function renderButtonTest() {
     $('bt-result').innerHTML = html;
 }
 
+// ---- Stalk test (the BCM's frames) ----------------------------------------------------------------------------------------
+
+$('st-start').addEventListener('click', function () {
+    showError('');
+    if (live.stalking) {
+        live.stalking = false;
+        live.link.send({ t: 'monitor', on: false }).catch(function () {});
+        renderLiveStatus(); renderStalkTest();
+        return;
+    }
+    var plan = stPlan(state.result, state.bcm ? BCM_MAP : null, state.pdm && state.pdm.model);
+    if (!plan) { showError('Tick the Aston CAN BCM above first.'); return; }
+    live.stalk = stNew(plan);
+    live.stalking = true;
+    live.link.send({ t: 'monitor', on: true, filters: plan.filters }).then(renderLiveStatus, function (e) {
+        live.stalking = false; renderLiveStatus(); showError(e.message);
+    });
+    renderLiveStatus(); renderStalkTest();
+});
+$('st-reset').addEventListener('click', function () {
+    if (!live.stalk) return;
+    live.stalk = stNew(live.stalk.plan);
+    renderStalkTest();
+});
+
+function renderStalkTest() {
+    if (!live.stalk) { $('st-result').innerHTML = ''; return; }
+    var rep = stReport(live.stalk);
+    var html = '<p class="hint">' + (live.stalking ? 'Work the stalk and the light switch. ' : 'Stopped. ') + rep.done + ' of ' + rep.items.length + ' done · ' +
+        rep.frames + ' BCM frames on bus ' + esc(live.stalk.plan.side) + ' in ' + rep.seconds.toFixed(0) + ' s' +
+        (rep.lost ? ' · <span class="warn">' + rep.lost + ' frames lost by the monitor</span>' : '') + '</p>';
+    html += rep.health.map(function (h) {
+        var s = SEV[h.level];
+        return '<div class="lh-finding ' + s[0] + '"><div class="lh-title"><span class="lh-sev">' + s[1] + '</span>' + esc(h.text) + '</div></div>';
+    }).join('');
+    html += '<div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Try</th><th>Seen</th><th>In the PDM</th></tr></thead><tbody>' +
+        rep.items.map(function (r) {
+            return '<tr class="' + (r.done ? 'cc-ok' : '') + '"><td>' + esc(r.label) + '</td><td class="' + (r.done ? 'ok' : 'muted') + '">' + (r.done ? '✓ ' : '') + esc(r.note) + '</td>' +
+                '<td>' + (r.drives ? esc(r.drives) : '<span class="muted">—</span>') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    $('st-result').innerHTML = html;
+}
+
 // ---- Harness ---------------------------------------------------------------------------------------------------------------
 
 function renderHarness() {
@@ -271,6 +325,7 @@ function renderLive() {
         live.test = live.testing ? live.test : null;
         renderButtonTest();
     }
+    if (live.stalk) { live.stalk = live.stalking ? live.stalk : null; renderStalkTest(); }
     if (live.systems === null && !live.loadingSystems) {
         live.loadingSystems = true;     // after app.js chose the storage backend
         hsListSystems().then(function (list) { live.systems = list; }, function () { live.systems = []; }).then(renderHarness);

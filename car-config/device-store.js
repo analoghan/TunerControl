@@ -1,9 +1,9 @@
 /**
- * car-config/device-store.js — Storage for other devices' configuration files (Zestek wheel .zscp, CANisolator settings JSON).
+ * car-config/device-store.js — Storage for other devices' configuration files (Zestek wheel .zscp, CANisolator settings JSON, APEX PDM16 .pdmproj).
  * Needs m1-config/tune-api.js, m1-config/tune-db.js (tuneDbFileId) and harness/harness-store.js (backend, IndexedDB, images).
  *
  * Server (server/server.js /api/device-configs) or the "devices" store of the harness IndexedDB; records
- *   { id, kind: 'zestek' | 'isolator', name, fileName, saved, imported, note, data }
+ *   { id, kind: 'zestek' | 'isolator' | 'pdm', name, fileName, saved, imported, note, data }
  * id = SHA-256 of JSON.stringify(data) on both backends, so the same file is stored once.
  * Page settings (wheel picture, button positions) are kept as resource names with the 'car|' prefix, so backups carry them.
  *
@@ -15,7 +15,7 @@
  *   dsSetting(key) / dsSetSetting(key, value)   JSON values under 'car|' + key
  */
 
-var DS_KINDS = ['zestek', 'isolator'];
+var DS_KINDS = ['zestek', 'isolator', 'pdm'];
 var DS_SETTING_PREFIX = 'car|';
 var dsSettingsCache = null;
 

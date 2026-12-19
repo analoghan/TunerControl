@@ -98,7 +98,7 @@ test('CANisolator: routes, first match and the defaults per direction', function
 
 test('cross-check: wheel buttons reach the M1 functions and the dash through the isolator', function () {
     var r = C.ccAnalyze({ zestek: C.zcParse(zscp()), isolator: C.icParse(isolator()), m1: m1(), dash: C.DASH_MAP });
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.sides)), { m1: 'A', zestek: 'B', dash: 'B' }, 'sides from the routes');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.sides)), { m1: 'A', zestek: 'B', dash: 'B', pdm: 'B', bcm: 'B' }, 'sides from the routes');
     var row = function (ctl, slot) { return r.wheel.filter(function (w) { return w.control.id === ctl && (w.slot || null) === (slot || null); })[0]; };
     var horn = row('button-1');
     assert.strictEqual(horn.level, 'ok');

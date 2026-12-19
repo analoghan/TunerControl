@@ -16,7 +16,9 @@ var state = {
     tune: null,             // { id (stored) | null, name, items, index, m1 }
     zestek: null,           // { rec, model }
     isolator: null,         // { rec, model }
+    pdm: null,              // { rec, model } APEX PDM16 project (pdm-config.js)
     dash: true,
+    bcm: true,              // the Aston CAN BCM's frames (bcm-map.js)
     devices: [],            // stored device config summaries
     settings: {},           // car| settings: selection, sides, wheel-image, wheel-positions, wheel-captions
     result: null,
@@ -28,7 +30,17 @@ var state = {
 function showError(msg) { $('error').textContent = msg || ''; $('error').hidden = !msg; }
 
 var SLOT_GLYPH = { 'Press': 'push', 'Up': '↑', 'Down': '↓', 'Left': '←', 'Right': '→', 'Rotate left': '↺', 'Rotate right': '↻' };
-var DEV_NAME = { m1: 'M1', dash: 'Dash', zestek: 'Wheel', isolator: 'CANisolator' };
+var DEV_NAME = { m1: 'M1', dash: 'Dash', zestek: 'Wheel', isolator: 'CANisolator', pdm: 'PDM', bcm: 'BCM' };
+var DEVICE_KINDS = ['zestek', 'isolator', 'pdm'];
+var KIND_NAME = { zestek: 'Zestek wheel', isolator: 'CANisolator', pdm: 'APEX PDM16' };
+function parseDevice(kind, data) { return kind === 'zestek' ? zcParse(data) : kind === 'pdm' ? pdParse(data) : icParse(data); }
+
+/** "3 CAN frames in, 0 out · 12 outputs · wiper module AstonWipers" */
+function pdmHint(m) {
+    return m.receives.length + ' CAN frame' + (m.receives.length === 1 ? '' : 's') + ' received, ' + m.sends.length + ' sent · ' +
+        m.outputs.filter(function (o) { return o.pin; }).length + ' outputs · CAN1 ' + rateText(ccKbit(m.bitRates[0])) +
+        (m.wipers.length ? ' · wiper module' + (m.wipers.length === 1 ? ' ' : 's ') + m.wipers.map(function (w) { return '“' + w.name + '”'; }).join(', ') : '');
+}
 
 // =========================================================================
 // Loading sources
@@ -57,9 +69,9 @@ function loadTune(id) {
 function loadDevice(kind, id) {
     if (!id) { state[kind] = null; $(kind + '-hint').textContent = ''; return Promise.resolve(); }
     return dsLoad(id).then(function (rec) {
-        var model = kind === 'zestek' ? zcParse(rec.data) : icParse(rec.data);
+        var model = parseDevice(kind, rec.data);
         state[kind] = { rec: rec, model: model };
-        $(kind + '-hint').textContent = kind === 'zestek'
+        $(kind + '-hint').textContent = kind === 'pdm' ? pdmHint(model) + (rec.saved ? ' · saved ' + fmtDate(rec.saved) : '') : kind === 'zestek'
             ? model.wheel + ' · ' + model.bitRate + ', sends at ' + (model.sendRate || '?') + ' Hz · ' + model.outputs.length + ' outputs, ' + model.inputs.length + ' inputs'
             : 'Firmware ' + (model.firmware || '?') + ' · ' + model.routes.length + ' routes, ' + model.transforms.length + ' transforms, ' +
               model.gens.filter(function (g) { return g.on; }).length + ' generated frames' + (rec.saved ? ' · exported ' + fmtDate(rec.saved) : '');
@@ -67,7 +79,7 @@ function loadDevice(kind, id) {
 }
 
 function fillDeviceSelects() {
-    ['zestek', 'isolator'].forEach(function (kind) {
+    DEVICE_KINDS.forEach(function (kind) {
         var sel = $(kind + '-select'), cur = state[kind] ? state[kind].rec.id : sel.value;
         sel.innerHTML = '<option value="">— none —</option>' + state.devices.filter(function (d) { return d.kind === kind; }).map(function (d) {
             return '<option value="' + esc(d.id) + '">' + esc(d.name) + (d.saved ? ' — ' + esc(new Date(d.saved).toLocaleDateString()) : '') + '</option>';
@@ -81,7 +93,8 @@ function refreshDevices() {
 }
 
 function saveSelection() {
-    return dsSetSetting('selection', { zestek: $('zestek-select').value || null, isolator: $('isolator-select').value || null, dash: state.dash });
+    return dsSetSetting('selection', { zestek: $('zestek-select').value || null, isolator: $('isolator-select').value || null, pdm: $('pdm-select').value || null,
+                                       dash: state.dash, bcm: state.bcm });
 }
 
 /** Import a device file: validate it, store it (once), and select it. */
@@ -90,10 +103,10 @@ function importDevice(kind, file) {
     return file.text().then(function (text) {
         var data;
         try { data = JSON.parse(text); } catch (e) { throw new Error(file.name + ' is not JSON'); }
-        var model = kind === 'zestek' ? zcParse(data) : icParse(data);
+        var model = parseDevice(kind, data);
         var dated = /(\d{4}-\d{2}-\d{2})/.exec(file.name);
         var saved = kind === 'isolator' ? data.saved || null : (dated ? new Date(dated[1] + 'T12:00:00').toISOString() : new Date(file.lastModified).toISOString());
-        var name = kind === 'zestek' ? file.name.replace(/\.(zscp|json)$/i, '') : 'CANisolator ' + (data.firmware || '') + (data.saved ? ' ' + data.saved.slice(0, 10) : '');
+        var name = kind === 'zestek' || kind === 'pdm' ? file.name.replace(/\.(zscp|pdmproj|json)$/i, '') : 'CANisolator ' + (data.firmware || '') + (data.saved ? ' ' + data.saved.slice(0, 10) : '');
         return dsSave({ kind: kind, name: name.trim(), fileName: file.name, saved: saved, data: data }).then(function (r) {
             if (model.warnings.length) console.warn(model.warnings);
             return refreshDevices().then(function () {
@@ -113,10 +126,12 @@ function analyze() {
     var sides = state.settings.sides || null;
     state.result = ccAnalyze({
         zestek: state.zestek && state.zestek.model, isolator: state.isolator && state.isolator.model,
-        m1: state.tune && state.tune.m1, dash: state.dash ? DASH_MAP : null, sides: sides
+        m1: state.tune && state.tune.m1, dash: state.dash ? DASH_MAP : null, sides: sides,
+        pdm: state.pdm && state.pdm.model, bcm: state.bcm ? BCM_MAP : null
     });
     renderSides();
     renderFindings();
+    renderPdm();
     renderWheel();
     renderPlan();
     renderWheelLog();
@@ -555,6 +570,50 @@ window.addEventListener('resize', drawLines);
 // Frames and stored files
 // =========================================================================
 
+/** The PDM project: what feeds its wiper modules, and every output with its fuse and trigger. */
+function renderPdm() {
+    var m = state.pdm && state.pdm.model;
+    $('pdm-section').hidden = !m;
+    if (!m) return;
+    function src(x) {
+        if (!x) return '<span class="muted">—</span>';
+        var from = '';
+        if (x.can && state.result) {
+            var f = state.result.frames.filter(function (r) { return r.id === x.can.id && r.ext === x.can.ext; })[0];
+            if (f && f.senders.length) from = ' <span class="muted">(' + esc(f.senders.map(function (p) { return DEV_NAME[p.dev] || p.dev; }).filter(function (t, i, a) { return a.indexOf(t) === i; }).join(', ')) + ')</span>';
+        }
+        return esc(x.text) + from;
+    }
+    var html = m.wipers.map(function (w) {
+        var rows = PD_WIPER_SOURCES.filter(function (s) { return w.sources[s[0]] || s[0] === 'park'; }).map(function (s) {
+            var x = w.sources[s[0]];
+            return '<tr><td>' + esc(s[2]) + '</td><td' + (!x && s[0] === 'park' && (w.settings.RunTillPark || w.settings.Braking) ? ' class="bad"' : '') + '>' +
+                (x ? src(x) : s[0] === 'park' ? 'not connected' : '') + '</td></tr>';
+        });
+        var st = w.settings;
+        return '<h3>Wiper module “' + esc(w.name) + '” <span class="muted">(' + esc(w.page) + ' page)</span></h3>' +
+            '<div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Input</th><th>Comes from</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>' +
+            '<p class="hint">Run till park ' + (st.RunTillPark ? 'on' : 'off') + ' · braking ' + (st.Braking ? 'on' + (st.BrakingStartDelay !== undefined ? ' (start delay ' + st.BrakingStartDelay + ')' : '') : 'off') +
+            (st.IntermittentDelayTime !== undefined ? ' · intermittent delay ' + st.IntermittentDelayTime + ' s' : '') +
+            (st.WashWipeTimeWashers !== undefined ? ' · wash ' + st.WashWipeTimeWashers + ' s, wipe ' + st.WashWipeTimeWipers + ' s' : '') +
+            (st.VSSForHigh ? ' · fast above ' + st.VSSForHigh + ' speed units' : '') +
+            ' · drives ' + (w.outputs.length ? w.outputs.map(function (x) { return esc(x.output.name) + ' (' + esc(x.output.pin || 'no pin') + ', ' + esc(x.role) + ')'; }).join(', ') : 'nothing') + '</p>';
+    }).join('');
+    var pins = {};
+    m.outputs.forEach(function (o) { if (o.pin) pins[o.pin] = (pins[o.pin] || 0) + 1; });
+    var outs = m.outputs.slice().sort(function (a, b) { return String(a.pin).localeCompare(String(b.pin), undefined, { numeric: true }); });
+    html += '<h3>Outputs</h3><div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Pin</th><th>Name</th><th>Page</th><th>Fuse</th><th>Switched by</th></tr></thead><tbody>' +
+        outs.map(function (o) {
+            return '<tr><td class="mono' + (o.pin && pins[o.pin] > 1 ? ' bad' : '') + '">' + esc(o.pin || '—') + '</td><td>' + esc(o.name) + '</td><td>' + esc(o.page) + '</td><td>' +
+                esc(o.fuse) + ' A</td><td>' + (o.trigger ? src(o.trigger) : '<span class="muted">' + (o.triggerMode ? 'mode ' + esc(o.triggerMode) : 'nothing') + '</span>') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    var ins = m.inputs.filter(function (i) { return i.pin; }).sort(function (a, b) { return a.pin.localeCompare(b.pin, undefined, { numeric: true }); });
+    if (ins.length) html += '<h3>Inputs</h3><div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Pin</th><th>Name</th><th>Page</th><th>Read by</th></tr></thead><tbody>' +
+        ins.map(function (i) { return '<tr><td class="mono">' + esc(i.pin) + '</td><td>' + esc(i.name) + '</td><td>' + esc(i.page) + '</td><td>' + (i.users.length ? esc(i.users.join(', ')) : '<span class="muted">nothing</span>') + '</td></tr>'; }).join('') +
+        '</tbody></table></div>';
+    $('pdm-body').innerHTML = html;
+}
+
 function routeText(rt) {
     if (!rt) return '<span class="muted">—</span>';
     if (rt.sameBus) return '<span class="muted">not through it (all on bus ' + rt.sameBus + ')</span>';
@@ -602,7 +661,7 @@ function renderFiles() {
     $('files-section').hidden = !state.devices.length;
     $('files-table').innerHTML = '<thead><tr><th>Name</th><th>Device</th><th>File</th><th>Saved</th><th>Imported</th><th></th></tr></thead><tbody>' +
         state.devices.map(function (d) {
-            return '<tr><td>' + esc(d.name) + '</td><td>' + (d.kind === 'zestek' ? 'Zestek wheel' : 'CANisolator') + '</td><td>' + esc(d.fileName || '') + '</td>' +
+            return '<tr><td>' + esc(d.name) + '</td><td>' + esc(KIND_NAME[d.kind] || d.kind) + '</td><td>' + esc(d.fileName || '') + '</td>' +
                 '<td>' + esc(fmtDate(d.saved)) + '</td><td>' + esc(fmtDate(d.imported)) + '</td><td class="actions">' +
                 (state.devices.filter(function (x) { return x.kind === d.kind; }).length > 1
                     ? '<button class="btn btn-small btn-secondary" data-compare="' + esc(d.id) + '" title="What changed between this file and another of the same device">Compare…</button> ' : '') +
@@ -651,8 +710,7 @@ function runCompare() {
     var kind = (state.devices.filter(function (x) { return x.id === b; })[0] || {}).kind;
     $('compare-result').innerHTML = '<p class="muted">Comparing…</p>';
     Promise.all([dsLoad(a), dsLoad(b)]).then(function (r) {
-        var parse = kind === 'zestek' ? zcParse : icParse;
-        var rows = cdCompare(kind, parse(r[0].data), parse(r[1].data));
+        var rows = cdCompare(kind, parseDevice(kind, r[0].data), parseDevice(kind, r[1].data));
         $('compare-result').innerHTML = a === b ? '<p class="muted">Choose two different files.</p>' : !rows.length ? '<p class="muted">No differences in the settings Car Config reads.</p>' :
             '<div class="table-scroll"><table class="event-table data-table cc-table"><thead><tr><th>Setting</th><th>Before</th><th>After</th></tr></thead><tbody>' +
             rows.map(function (x) {
@@ -681,7 +739,7 @@ $('tune-file').addEventListener('change', function () {
     file.arrayBuffer().then(function (buf) { setTune(parseM1Pkg(buf), null); analyze(); })
         .catch(function (err) { showError('Could not read ' + file.name + ': ' + err.message); });
 });
-['zestek', 'isolator'].forEach(function (kind) {
+DEVICE_KINDS.forEach(function (kind) {
     $(kind + '-select').addEventListener('change', function () {
         loadDevice(kind, this.value).then(saveSelection).then(analyze).catch(function (err) { showError(err.message); });
     });
@@ -692,6 +750,7 @@ $('tune-file').addEventListener('change', function () {
     });
 });
 $('dash-on').addEventListener('change', function () { state.dash = this.checked; saveSelection(); analyze(); });
+$('bcm-on').addEventListener('change', function () { state.bcm = this.checked; saveSelection(); analyze(); });
 document.querySelector('#sides-row').addEventListener('change', function (e) {
     var sel = e.target.closest('[data-side]');
     if (!sel) return;
@@ -702,6 +761,7 @@ document.querySelector('#sides-row').addEventListener('change', function (e) {
 });
 $('sides-reset').addEventListener('click', function () { state.settings.sides = null; dsSetSetting('sides', null).then(analyze); });
 $('dash-hint').textContent = DASH_MAP.signals.length + ' signals, from the ' + DASH_MAP.source + '.';
+$('bcm-hint').textContent = BCM_MAP.frames.map(function (f) { return cbId(f.id, f.ext) + ' ' + f.name; }).join(', ') + ', from the ' + BCM_MAP.source + '.';
 
 var STORAGE_HINTS = {
     server: 'Device files are stored on the TunerControl server.',
@@ -729,8 +789,9 @@ hsChooseBackend().then(function (backend) {
         return loadDevice(kind, want);
     }
     if (sel.dash === false) { state.dash = false; $('dash-on').checked = false; }
+    if (sel.bcm === false) { state.bcm = false; $('bcm-on').checked = false; }
     var imageId = state.settings['wheel-image'];
     var image = imageId ? hsImageUrl(imageId).then(function (u) { state.imageUrl = u; }).catch(function () { /* picture not stored here */ }) : null;
     if (tunes.length) $('tune-select').value = tunes[0].id;
-    return Promise.all([tunes.length ? loadTune(tunes[0].id) : setTune(null), pick('zestek'), pick('isolator'), image]);
+    return Promise.all([tunes.length ? loadTune(tunes[0].id) : setTune(null), pick('zestek'), pick('isolator'), pick('pdm'), image]);
 }).then(analyze).catch(function (err) { showError(err.message || String(err)); });

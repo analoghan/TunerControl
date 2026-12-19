@@ -44,7 +44,7 @@
  *   DELETE /api/runs/:id
  *   POST   /api/harness-images              body = PNG/JPEG/GIF/WebP bytes (Content-Type image/*) → { id }
  *   GET    /api/harness-images/:id          image bytes (ids are SHA-256 of the content, so cacheable forever)
- *   GET    /api/device-configs              device config summaries (Zestek wheel, CANisolator), newest first
+ *   GET    /api/device-configs              device config summaries (Zestek wheel, CANisolator, PDM), newest first
  *   POST   /api/device-configs              body { kind, name, fileName, saved, note, data } → { record, duplicate }
  *   GET    /api/device-configs/:id          one config with its data
  *   PUT    /api/device-configs/:id          body { name, note } → record
