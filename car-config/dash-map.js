@@ -49,7 +49,8 @@ var DASH_MAP = {
         { id: 0x661, name: "Cruise State On", bits: dmBit(0, 5) },
         { id: 0x661, name: "Cruise Speed Display", bits: dmBit(1, 3).concat(dmBit(1, 2)).concat(dmBit(1, 1)).concat(dmBit(1, 0)).concat(dmBytes(2)) },
         { id: 0x670, name: "Fuel Composition", bits: dmBytes(5) },
-        { id: 0x6A8, name: "Exhaust bypass", bits: dmBytes(5) }
+        { id: 0x6A8, name: "Exhaust bypass", bits: dmBytes(5) },
+        { id: 0x6F1, name: "Aston CAN BCM BodyLightingStatus: Headlamp Dip On", bits: dmBit(0, 1) }
     ]
 };
 

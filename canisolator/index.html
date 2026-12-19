@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Copied from CANIsolator/ConfigTool/index.html (9fef339 2026-12-06 Config tool: Cloudscape light theme) by tools/sync-canisolator.js. Edit it there and re-run the script; TunerControl only adds the scripts at the end. -->
+<!-- Copied from CANIsolator/ConfigTool/index.html (1d10bd6 2026-12-19 Firmware 2.11.6: solid white LED when running with no CAN traffic) by tools/sync-canisolator.js. Edit it there and re-run the script; TunerControl only adds the scripts at the end. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -3346,7 +3346,8 @@ const HELP = [
 <tr><td><span class="ledsw" style="background:#2fbf5b"></span>Green</td><td>Frames received on both buses</td></tr>
 <tr><td><span class="ledsw" style="background:#3b7ee8"></span>Blue</td><td>Frames received on one bus only</td></tr>
 <tr><td><span class="ledsw" style="background:#e04848"></span>Red</td><td>A bus went error-passive or bus-off in the last half second</td></tr>
-<tr><td><span class="ledsw" style="background:#555"></span>Off</td><td>No traffic on either bus</td></tr>
+<tr><td><span class="ledsw" style="background:#eee;border:1px solid #999"></span>Solid white</td><td>Running, but no traffic on either bus (firmware 2.11.6+; older firmware leaves the LED off)</td></tr>
+<tr><td><span class="ledsw" style="background:#555"></span>Off</td><td>No power, or the LED is faulty</td></tr>
 <tr><td><span class="ledsw" style="background:#c04cc0"></span>Magenta</td><td>The CAN driver failed to start</td></tr>
 <tr><td><span class="ledsw" style="background:#eee;border:1px solid #999"></span>Flashing white</td><td>BOOT held 3 s: factory reset in progress</td></tr>
 </table>` },
