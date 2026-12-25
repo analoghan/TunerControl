@@ -194,6 +194,13 @@ Design and check wiring harnesses built around the M1 ECU.
 - **Cut list & BOM:** one row per wire (both ends, terminals, wire part number and description, function, ends that disagree), and a
   bill of materials — connectors, boots, splices, terminals, wire seals, cavity plugs, secondary locks, eyelet/battery terminal parts and
   wire per part number; optional wire lengths with totals per wire type; CSV downloads and PDF sections
+- **Layout:** points for the connectors and splices, branch points where bundles split, and the branches between them with their
+  lengths. Every wire gets its route (the shortest way along the branches) and cut length (plus an allowance per end, a service loop and
+  rounding up), shown on the cut list where a typed length still wins; every branch gets its bundle diameter (M22759/32 and /16 from the
+  spec's finished diameters, M27500 cables from their conductors, shield and jacket, other wire estimated from its gauge, or your own
+  diameter per part number) and the DR-25 / 3:1 heat shrink size that fits it, with checks for sleeving that is too tight or stays loose.
+  Sleeving goes on the BOM in pieces (one piece through a bend, a new one at each fork), with an optional waste allowance. A drawing of
+  the layout (not to scale; drag points to tidy it) downloads as SVG and prints in the PDF with the branch table
 - **Parts:** Deutsch DT/DTM/DTP housings decoded from their part numbers (contact size, wire range, current, wedgelock, sealing plug,
   mating half) and a table of Deutsch contacts; a shared parts library for every other housing and contact; checks for contacts that don't
   fit the housing (gender, size) or the wire (with the contact that does), too many cavities and wrong mates; fills in locks and plugs
@@ -330,6 +337,7 @@ m1-config/                  — M1 Config Viewer (.m1pkg import, tune history, c
 harness/                    — Harness Builder: harness-model.js, harness-build.js (cut list, BOM), harness-cable.js (cables), harness-pinout.js,
                               harness-diff.js (revision compare), harness-wire.js (gauge, circuits, load and fuse checks),
                               harness-parts.js (Deutsch decoding, contacts, parts library),
+                              harness-layout.js (branches, routes, cut lengths, bundle diameters, sleeving),
                               harness-diagram.js, harness-system.js, harness-can.js,
                               harness-tune.js, harness-store.js
 
@@ -415,6 +423,8 @@ node tests/test-harness-wire.js           # Harness Builder: gauge/colour from p
                                           #   seals, plugs, locks and end parts on the BOM
 node tests/test-harness-parts.js          # Harness Builder parts: Deutsch decoding and contacts, parts library, contact/mate checks
 node tests/test-harness-test.js           # Harness Builder test sheet: circuits through splices, continuity/isolation checks, system sheet, wire labels
+node tests/test-harness-layout.js         # Harness Builder layout: routes and cut lengths, diameters, bundles, heat shrink, sleeving pieces
+node tests/test-harness-ui.js             # Harness Builder Layout tab end to end in Node (stand-in DOM, in-memory storage)
 ```
 
 The other `tests/test-*.js` files run in the browser suite only.

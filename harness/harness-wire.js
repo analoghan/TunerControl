@@ -207,8 +207,8 @@ function harnessElectrical(model, wires) {
     wires.forEach(function (w) {
         var d = harnessWireData(model, w.key), load = hwNumber(d.load), prot = hwNumber(d.protection);
         if (load === null && prot === null) return;
-        var spec = hwSpec(w.wirePn, w.wire), amp = hwAmpacity(model, spec), mm = parseFloat((model.wireLengths || {})[w.key]);
-        var metres = isFinite(mm) && mm > 0 ? mm / 1000 : null;
+        var spec = hwSpec(w.wirePn, w.wire), amp = hwAmpacity(model, spec), mm = hbLengthMm(model, w);
+        var metres = mm !== null ? mm / 1000 : null;
         var row = { wire: w, spec: spec, length: metres, load: load, protection: prot, ampacity: amp, dropV: null, dropPct: null,
                     suggestAwg: null, suggestFuse: null, problems: [] };
         function problem(sev, msg) { row.problems.push({ severity: sev, message: msg }); }

@@ -337,6 +337,38 @@ Location | Pin        | Conductor Part Number | Conductor Description | ECU Func
       network a <em>Bridge</em> box stands for it (click it to go there). Linked pins are written beside
       the wires (<em>H M142.D.17</em>). Click a device, feed or hub to edit it. Export PDF can include the networks' tables and diagrams.</p>
 
+    <h2 id="harness-layout">Layout: branches, cut lengths and sleeving</h2>
+    <p>The <strong>Layout</strong> tab describes the harness as it lies on the car: <em>points</em> where connectors and splices sit, branch
+      points where a bundle splits, and the <em>branches</em> (bundles) between them, each with its length. Start with <strong>Place every
+      connector and splice</strong> (each gets a point; several connectors can share one, e.g. the ECU's plugs), then add branches with the
+      row at the foot of the Branches table — pick <em>New branch point</em> as the far end to make one. Lengths are in the unit chosen on
+      the Cut list tab.</p>
+    <p>Every wire then gets a <strong>route</strong>, the shortest way along the branches between its two ends, and a <strong>cut length</strong>:
+      the branches on the route, plus <em>Extra at each end</em> at every cavity, splice or eyelet (strip length, the run inside a backshell),
+      plus the <em>Service loop</em> %, rounded up to <em>Round cut lengths up to</em>. The cut list shows it in blue as the length box's
+      placeholder, with the route in its tooltip; a length you type there still wins. Wires to an eyelet, the battery or a device need the
+      point where that end sits (<em>Wire ends away from connectors</em>). Wires that leave the harness through a mating connector have no
+      route unless you give them a point.</p>
+    <p>Each branch shows how many wires run along it and its <strong>bundle diameter</strong>: the wires packed as tightly as round wires go
+      (up to 20 items; bigger bundles at 75 % fill), with a cable counted once at its jacket. Diameters come from the part number — M22759/32
+      and /16 use the spec's finished diameters, M27500 cables are worked out from their conductors, shield and jacket — or are estimated from
+      the gauge (marked ~). Enter a measured or datasheet diameter under <em>Wire and cable diameters</em> to use it instead (worth doing for
+      vendor cables such as Ethernet, which can't be estimated). Real bundles are rarely packed perfectly, so treat the figure as the
+      smallest the bundle will be.</p>
+    <p><strong>Sleeving:</strong> choose DR-25 (2:1) or 3:1 heat shrink on a branch and leave the size on <em>Auto</em> for the smallest size
+      whose expanded diameter is at least the bundle plus <em>Sleeving room</em> (15 % by default, so it slides on), or pick a size to have
+      it checked: smaller than the bundle is an error; less than the room, or a size that shrinks no smaller than the bundle (it stays
+      loose), is a warning. Sizes are nominal (expanded size, recovered = size ÷ ratio); check the maker's table before ordering, and remember
+      the tubing must also pass over the connector when it is fitted. <em>Other…</em> takes any sleeving by name (braid, convoluted tube),
+      counted but not checked. On the BOM, sleeving is listed per type and size in pieces: branches with the same sleeving meeting at a
+      point where only those two meet are one piece; a fork starts new pieces (a boot or transition goes there). <em>Waste on BOM totals</em>
+      adds a share to the wire and sleeving totals.</p>
+    <p>The <strong>drawing</strong> is not to scale: each piece of the layout has its longest run across the page and branches off it at
+      angles. Drag points to tidy it (the positions are then kept; <strong>Re-arrange drawing</strong> starts again) and click a branch to
+      find its row. <strong>Download SVG</strong> saves it; Export PDF can include it with the branch table. Problems — connectors not placed,
+      wires with no route, branches with no length, sleeving that doesn't fit — are listed on the tab and on the Checks tab. The layout is
+      saved with the harness, not in the .xlsx.</p>
+
     <h2 id="build">Cut list &amp; BOM</h2>
     <p>The <strong>Cut list &amp; BOM</strong> tab lists every wire once — a cavity and the cavity or splice end it goes to are two rows of
       the workbook but one wire — with both ends, their terminals, the wire part number and description, and the function. Wires to an
@@ -509,6 +541,7 @@ Location | Pin        | Conductor Part Number | Conductor Description | ECU Func
       <li>Import the current tune in the M1 Config Viewer and open <strong>Tune comparison</strong>. Resolve every <em>Check</em> and
         <em>No wire</em> — either the harness document or the tune is out of date.</li>
       <li>Use the diagrams and circuit traces to confirm signals end to end; download SVGs for the build or the car's documentation.</li>
+      <li>Lay the harness out on the <strong>Layout</strong> tab (branches and lengths) for cut lengths, bundle sizes and heat shrink.</li>
       <li>Save with a note after each round of changes; export <code>.xlsx</code> to share.</li>
     </ol>
 

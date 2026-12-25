@@ -5,6 +5,7 @@
  *   connectors: { added: [block], removed: [block], changed: [entry], followRename },   splices: the same,
  *   lengths: [{ key, before, after }]   wire lengths in millimetres (null = none); keys are cut-list keys (harness-build.js)
  *   wireData: [{ key, field, label, before, after }]   circuit numbers, loads, protection, end parts (harness-wire.js; '' = none)
+ *   layout: [{ item, before, after }]   branches, placements, settings and diameters of the layout (hdiffLayout)
  *   lengthUnit: { before, after },  counts: { …see harnessDiffSummary }, same: true when nothing differs }
  * entry = { id, before, after (blocks), renamedFrom: old id | null, fields: [change], rows: [row], images: { added, removed },
  *           followRename: number of this block's connections that only changed because another connector or splice was renamed }
@@ -181,6 +182,7 @@ function harnessDiff(before, after) {
             if (x !== y) out.wireData.push({ key: k, field: f[0], label: f[1], before: x, after: y });
         });
     });
+    out.layout = hdiffLayout(before, after, renamer);
     var c = out.counts = { connectorsAdded: out.connectors.added.length, connectorsRemoved: out.connectors.removed.length,
         connectorsRenamed: out.connectors.changed.filter(function (e) { return e.renamedFrom; }).length,
         splicesAdded: out.splices.added.length, splicesRemoved: out.splices.removed.length,
@@ -188,7 +190,7 @@ function harnessDiff(before, after) {
         blocksChanged: out.connectors.changed.length + out.splices.changed.length,
         detailsChanged: out.connectors.changed.concat(out.splices.changed).filter(function (e) {
             return e.fields.length || e.images.added || e.images.removed; }).length,
-        rowsAdded: 0, rowsRemoved: 0, rowsChanged: 0, rewired: 0, lengths: out.lengths.length, wireData: out.wireData.length,
+        rowsAdded: 0, rowsRemoved: 0, rowsChanged: 0, rewired: 0, lengths: out.lengths.length, wireData: out.wireData.length, layout: out.layout.length,
         followRename: out.connectors.followRename + out.splices.followRename };
     out.connectors.changed.concat(out.splices.changed).forEach(function (e) {
         e.rows.forEach(function (r) {
@@ -196,8 +198,58 @@ function harnessDiff(before, after) {
             if (r.rewired) c.rewired++;
         });
     });
-    out.same = !c.connectorsAdded && !c.connectorsRemoved && !c.splicesAdded && !c.splicesRemoved && !c.blocksChanged && !c.lengths && !c.wireData &&
+    out.same = !c.connectorsAdded && !c.connectorsRemoved && !c.splicesAdded && !c.splicesRemoved && !c.blocksChanged && !c.lengths && !c.wireData && !c.layout &&
         out.lengthUnit.before === out.lengthUnit.after;
+    return out;
+}
+
+/**
+ * Layout changes (harness-layout.js) as [{ item, before, after }] in millimetres or text ('' = none): branches matched by the names of
+ * their two points (length, sleeving), where each connector or splice sits, the cut-length settings and diameters entered by hand.
+ * Moving points in the drawing is not a change.
+ */
+function hdiffLayout(before, after, renamer) {
+    var out = [];
+    function lay(m) { return m.layout || {}; }
+    function pointNames(l) { var n = {}; (l.points || []).forEach(function (p) { n[p.id] = p.name; }); return n; }
+    function branches(l, ren) {
+        var names = pointNames(l), by = {};
+        (l.segments || []).forEach(function (x) {
+            var a = ren(names[x.a] || '?'), b = ren(names[x.b] || '?'), k = a < b ? a + ' – ' + b : b + ' – ' + a;
+            var sl = x.sleeve || {};
+            by[k] = { mm: x.mm > 0 ? +x.mm : null, sleeve: harnessText(sl.type) ? harnessText(sl.type) + (harnessText(sl.size) ? ' ' + harnessText(sl.size) : '') : '' };
+        });
+        return by;
+    }
+    function placed(l, ren) {
+        var names = pointNames(l), by = {};
+        (l.points || []).forEach(function (p) { (p.blocks || []).forEach(function (b) { by[ren(b)] = ren(names[p.id]); }); });
+        return by;
+    }
+    function same(x) { return x; }
+    // The renamer maps references ("ECU.3"); a point or block name is a bare connector id or a splice id.
+    function bare(n) {
+        var t = renamer(n + '.\u0001');
+        return t !== n + '.\u0001' ? t.slice(0, -2) : renamer(n);
+    }
+    function each(b, a, fn) { Object.keys(b).concat(Object.keys(a).filter(function (k) { return !(k in b); })).sort().forEach(fn); }
+    var bb = branches(lay(before), bare), ba = branches(lay(after), same);
+    each(bb, ba, function (k) {
+        var x = bb[k], y = ba[k];
+        if (!x || !y) { out.push({ item: 'Branch ' + k, before: x ? (x.mm === null ? 'no length' : x.mm) : '', after: y ? (y.mm === null ? 'no length' : y.mm) : '' }); return; }
+        if (x.mm !== y.mm) out.push({ item: 'Branch ' + k + ' length', before: x.mm === null ? '' : x.mm, after: y.mm === null ? '' : y.mm });
+        if (x.sleeve !== y.sleeve) out.push({ item: 'Branch ' + k + ' sleeving', before: x.sleeve, after: y.sleeve });
+    });
+    var pb = placed(lay(before), bare), pa = placed(lay(after), same);
+    each(pb, pa, function (k) { if ((pb[k] || '') !== (pa[k] || '')) out.push({ item: k + ' sits at', before: pb[k] || '', after: pa[k] || '' }); });
+    var sb = lay(before).settings || {}, sa = lay(after).settings || {};
+    var names = { endMm: 'Extra at each end (mm)', servicePct: 'Service loop (%)', roundMm: 'Round cut lengths up to (mm)', marginPct: 'Sleeving room (%)',
+                  wastePct: 'Waste on BOM totals (%)' };
+    each(sb, sa, function (k) {
+        if (hdiffValue(sb[k]) !== hdiffValue(sa[k])) out.push({ item: names[k] || k, before: hdiffValue(sb[k]), after: hdiffValue(sa[k]) });
+    });
+    var ob = lay(before).od || {}, oa = lay(after).od || {};
+    each(ob, oa, function (k) { if (hdiffValue(ob[k]) !== hdiffValue(oa[k])) out.push({ item: 'Diameter of ' + k + ' (mm)', before: hdiffValue(ob[k]), after: hdiffValue(oa[k]) }); });
     return out;
 }
 
@@ -220,6 +272,7 @@ function harnessDiffSummary(diff) {
     if (c.lengths) parts.push(n(c.lengths, 'wire length', 'wire lengths') + ' changed');
     if (c.wireData) parts.push(n(c.wireData, 'circuit, load or protection value', 'circuit, load or protection values') + ' changed');
     if (diff.lengthUnit.before !== diff.lengthUnit.after) parts.push('length unit ' + diff.lengthUnit.before + ' → ' + diff.lengthUnit.after);
+    if (c.layout) parts.push(n(c.layout, 'layout change', 'layout changes'));
     if (c.detailsChanged) parts.push('details or pictures changed on ' + n(c.detailsChanged, 'connector or splice', 'connectors or splices'));
     return parts.length ? parts.join(' · ') : 'No differences.';
 }

@@ -15,7 +15,8 @@
  *   the part named on a "Sealing Pin" / "Plug" row); locks: connector.lock once per connector; ends: model.wireData[key].endPart for a wire
  *   that ends at an eyelet or the battery, else the kind of end. unnamed counts what has no part number (connectors, terminals, seals, plugs).
  * Wire lengths are optional: model.wireLengths = { key: millimetres }, shown and entered in model.lengthUnit ('mm' default; see
- * harnessSetLength). Nothing needs them; wire.length and the BOM totals are in model.lengthUnit.
+ * harnessSetLength). Nothing needs them; wire.length and the BOM totals are in model.lengthUnit. A harness with a layout
+ * (harness-layout.js) gets the rest from its branches: harnessApplyLayout sets w.lengthMm, and the BOM adds sleeving and the waste %.
  */
 
 var HB_LENGTH_UNITS = ['mm', 'cm', 'in', 'ft'];
@@ -50,6 +51,15 @@ function hbWireLook(text) {
 
 function hbWireKey(a, b) {
     return a < b ? a + '||' + b : b + '||' + a;
+}
+
+/**
+ * Length used for a wire, mm: the one entered on the cut list, else the layout's (w.lengthMm, set by harnessApplyLayout), else null.
+ */
+function hbLengthMm(model, w) {
+    var n = parseFloat((model.wireLengths || {})[w.key]);
+    if (isFinite(n) && n > 0) return n;
+    return w.lengthMm > 0 ? w.lengthMm : null;
 }
 
 /** Length of a wire in the harness's unit, or null when none is entered. */
@@ -191,12 +201,19 @@ function harnessBom(model, wires) {
         }
         var part = w.wirePn ? w.wirePn + (w.wire ? ' — ' + w.wire : '') : (w.wire || 'Wire (not described)');
         var row = wire.add(part, w.from.block, { mm: 0, missingLengths: 0 });
-        var mm = parseFloat((model.wireLengths || {})[w.key]);
-        if (isFinite(mm) && mm > 0) row.mm += mm; else row.missingLengths++;
+        var mm = hbLengthMm(model, w);
+        if (mm !== null) row.mm += mm; else row.missingLengths++;
     });
-    wire.list().forEach(function (x) { x.length = hbShown(model, x.mm); delete x.mm; });
+    // Layout (harness-layout.js): sleeving per branch, and the waste allowance on wire and sleeving totals.
+    var layout = model.layout && typeof harnessLayout === 'function' ? harnessLayout(model, wires) : null;
+    var waste = layout ? hlSettings(model).wastePct : 0;
+    wire.list().forEach(function (x) { x.length = hbShown(model, x.mm * (1 + waste / 100)); delete x.mm; });
+    var sleeving = layout ? layout.sleeving.map(function (x) {
+        return { part: x.part, count: x.count, used: [], length: hbShown(model, x.mm), missingLengths: x.missingLengths };
+    }) : [];
     return { connectors: connectors.list(), boots: boots.list(), splices: splices.list(), terminals: terminals.list(), seals: seals.list(),
-             plugs: plugs.list(), locks: locks.list(), ends: ends.list(), wire: wire.list(), unnamed: unnamed, lengthUnit: model.lengthUnit || 'mm' };
+             plugs: plugs.list(), locks: locks.list(), ends: ends.list(), wire: wire.list(), sleeving: sleeving, wastePct: waste, unnamed: unnamed,
+             lengthUnit: model.lengthUnit || 'mm' };
 }
 
 /** CSV text (RFC 4180 quoting) from a header row and rows. */
@@ -231,9 +248,11 @@ function harnessBomCsv(model, bom) {
     section('Cavity plug', bom.plugs, plain);
     section('Secondary lock', bom.locks, plain);
     section('Wire end', bom.ends, plain);
-    section('Wire', bom.wire, function (x) {
+    function withLength(x) {
         return [x.part, x.count, x.length ? +x.length.toFixed(3) + ' ' + unit + (x.missingLengths ? ' (' + x.missingLengths + ' without a length)' : '') : '', x.used.join(' ')];
-    });
+    }
+    section('Wire', bom.wire, withLength);
+    section('Sleeving', bom.sleeving || [], withLength);
     return hbCsv(['Kind', 'Part', 'Quantity', 'Total length', 'Used in'], rows);
 }
 
@@ -250,5 +269,5 @@ function harnessRenameLengths(model, oldId, newId) {
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = { harnessCutList: harnessCutList, harnessBom: harnessBom, harnessCutListCsv: harnessCutListCsv, harnessBomCsv: harnessBomCsv,
-        hbWireKey: hbWireKey, harnessRenameLengths: harnessRenameLengths, harnessSetLengthUnit: harnessSetLengthUnit, harnessSetLength: harnessSetLength };
+        hbWireKey: hbWireKey, hbLengthMm: hbLengthMm, harnessRenameLengths: harnessRenameLengths, harnessSetLengthUnit: harnessSetLengthUnit, harnessSetLength: harnessSetLength };
 }

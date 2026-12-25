@@ -251,3 +251,16 @@ tr.issue-row li.issue-warning .issue-text { color: #ffb74d; }
   #print-report .test-continuity th:nth-child(8), #print-report .test-isolation th:nth-child(7) { width: 7mm; }
   #print-report .test-table td { height: 6mm; }
 }
+
+/* Layout tab */
+.layout-drawing { background: #161b22; max-height: 70vh; }
+.layout-drawing svg { max-width: none; touch-action: none; }
+.layout-table select { max-width: 200px; }
+.layout-table .layout-text { width: 140px; padding: 2px 6px; }
+.layout-table tr.layout-sel td { background: rgba(255, 107, 107, 0.12); }
+.layout-table tr.layout-add td { border-top: 1px dashed #444; }
+.layout-chip { display: inline-block; background: #24303d; border-radius: 10px; padding: 1px 8px; margin: 1px 2px; white-space: nowrap; }
+.layout-problems { margin: 4px 0 10px; padding-left: 20px; }
+.layout-problems li { margin: 2px 0; }
+.build-table .build-length.from-layout::placeholder { color: #8fb8e8; opacity: 1; }
+.layout-pdf svg { max-width: 100%; height: auto; }

@@ -284,13 +284,14 @@ function selectTab(tab) {
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    ['connectors', 'splices', 'cables', 'diagram', 'system', 'can', 'checks', 'build', 'parts', 'revisions', 'tune'].forEach(function (p) { $('panel-' + p).hidden = p !== tab; });
+    ['connectors', 'splices', 'cables', 'diagram', 'layout', 'system', 'can', 'checks', 'build', 'parts', 'revisions', 'tune'].forEach(function (p) { $('panel-' + p).hidden = p !== tab; });
     if (tab === 'system') renderSystem();
     if (tab === 'connectors' && state.model) renderConnectorEditor();   // CAN pin tags may have changed
     if (tab === 'can') renderCan();
     if (tab === 'checks') renderChecks();
     if (tab === 'cables') renderCables();
     if (tab === 'build') renderBuild();
+    if (tab === 'layout') renderLayout();
     if (tab === 'parts') renderParts();
     if (tab === 'revisions') renderRevisions();
     if (tab === 'diagram') renderDiagram();
@@ -311,6 +312,7 @@ function renderAll() {
     if (state.tab === 'system') renderSystem();
     if (state.tab === 'can') renderCan();
     if (state.tab === 'build') renderBuild();
+    if (state.tab === 'layout') renderLayout();
     if (state.tab === 'parts') renderParts();
 }
 
@@ -321,7 +323,7 @@ function renderAll() {
 var checkTimer = null;
 
 function runChecks() {
-    state.checks = harnessCheck(state.model).concat(cableIssues(), wireIssues(), partIssues());
+    state.checks = harnessCheck(state.model).concat(cableIssues(), wireIssues(), partIssues(), layoutIssues());
     state.issuesByRow = {}; state.issuesByBlock = {};
     state.checks.forEach(function (i) {
         if (i.ref) {
@@ -581,6 +583,7 @@ function rowRecord(ref) {
 }
 
 function gotoIssue(issue) {
+    if (issue.tab) { selectTab(issue.tab); return; }
     if (issue.ref) { gotoRow(issue.ref.kind === 'pin' ? 'connectors' : 'splices', issue.ref.block, issue.ref.index); return; }
     gotoEndpoint(issue.where);
 }
@@ -852,6 +855,7 @@ function renameBlock(block, isConnector, newId, input) {
     }
     block.id = newId;
     if (isConnector) { harnessRenameLengths(state.model, oldId, newId); harnessRenameWireData(state.model, oldId, newId); }
+    hlRenameBlock(state.model, oldId, newId);
     if (isConnector && state.system && canRenameConnector(canNetworks(), currentKey(), oldId, newId)) canSave();
     if (isConnector) state.selConnector = newId; else state.selSplice = newId;
     showError('');
@@ -1479,7 +1483,7 @@ var PDF_OPTIONS_KEY = 'harnessPdfOptions';
 var PDF_PARTS = [['overview', 'Overview diagram'], ['system', 'System overview diagram'], ['checks', 'Checks'],
     ['connectors', 'Connector pin tables'], ['connectorDiagrams', 'A wiring diagram for each connector'],
     ['splices', 'Splice tables'], ['spliceDiagrams', 'A wiring diagram for each splice'], ['pictures', 'Pictures'],
-    ['can', 'CAN networks (tables and diagrams)'], ['cutlist', 'Cut list'], ['bom', 'Bill of materials'], ['testSheet', 'Continuity test sheet'], ['tune', 'Tune comparison (all pins)'],
+    ['can', 'CAN networks (tables and diagrams)'], ['layout', 'Layout (drawing and branches)'], ['cutlist', 'Cut list'], ['bom', 'Bill of materials'], ['testSheet', 'Continuity test sheet'], ['tune', 'Tune comparison (all pins)'],
     ['pinouts', 'Pinout sheets (a page per connector, then the splices)'], ['changes', 'Revision changes (as compared on the Revisions tab)']];
 
 function pdfSavedOptions() {
@@ -1495,6 +1499,7 @@ function pdfPartUnavailable(id) {
     if (id === 'tune' && !state.tunePkg) return 'choose a tune on the Tune comparison tab first';
     if (id === 'can' && !canNetworks().length) return state.system ? 'no CAN networks in the system' : 'this harness is not in a system';
     if (id === 'pinouts' && !state.model.connectors.length) return 'no connectors';
+    if (id === 'layout' && !hasLayout()) return 'no layout yet';
     if (id === 'changes' && !(state.compare && state.compare.diff)) return 'compare two revisions on the Revisions tab first';
     return '';
 }
@@ -1661,6 +1666,10 @@ function exportPdf() {
                 sections.push({ title: i === 0 ? 'CAN networks' : '', html: pdfCanHtml(net), newPage: sections.length > 0 });
             });
         }
+        if (opts.layout && hasLayout()) {
+            var lw = buildWires();
+            sections.push({ title: 'Layout', html: layoutPdfHtml(state.layoutResult, lw), newPage: sections.length > 0 });
+        }
         if (opts.cutlist || opts.bom) {
             var wires = buildWires();
             if (opts.cutlist) sections.push({ title: 'Cut list', html: buildCutListHtml(wires, true), newPage: sections.length > 0 });
@@ -1705,6 +1714,7 @@ function buildWires() {
         return a.from.label.localeCompare(b.from.label, undefined, { numeric: true, sensitivity: 'base' });
     });
     harnessCables(state.model, wires);   // sets wire.cableName
+    state.layoutResult = hasLayout() ? harnessApplyLayout(state.model, wires) : null;
     return wires;
 }
 
@@ -1735,8 +1745,13 @@ function buildCutListHtml(wires, forPdf) {
         (withPower ? '<th>Load (A)</th><th>Protection (A)</th>' : '') + '<th>Function</th><th>Note</th></tr></thead><tbody>' +
         wires.map(function (w, i) {
             var n = i + 1, spec = hwSpec(w.wirePn, w.wire);
-            var len = forPdf ? (w.length === null ? '' : esc(w.length)) : '<input type="number" class="text-input build-length" min="0" step="any" data-key="' +
-                esc(w.key) + '" value="' + (w.length === null ? '' : esc(w.length)) + '" aria-label="Length of wire ' + n + '" placeholder="—">';
+            // Entered lengths are the input's value; a length from the layout shows as its placeholder (typing one overrides it).
+            var entered = hbLength(state.model, w.key), fromLayout = w.lengthFrom === 'layout';
+            var route = w.route && !w.route.problem && state.layoutResult ? hlRouteText(state.layoutResult, w.route) : '';
+            var len = forPdf ? (w.length === null ? '' : esc(w.length)) : '<input type="number" class="text-input build-length' + (fromLayout ? ' from-layout' : '') +
+                '" min="0" step="any" data-key="' + esc(w.key) + '" value="' + (entered === null ? '' : esc(entered)) + '" aria-label="Length of wire ' + n + '" placeholder="' +
+                (fromLayout ? esc(w.length) : '—') + '"' + (route ? ' title="' + esc((fromLayout ? 'From the layout: ' : 'Entered here; the layout gives ' +
+                (w.layoutMm !== null ? layoutUnitText(w.layoutMm) + ' ' + unit : 'no length') + ' along ') + route) + '"' : '') + '>';
             var toTerm = w.to.kind === 'terminal' ? (forPdf ? data(w, 'endPart') : buildInput(w, 'endPart', 'build-endpart', 'End part of wire ' + n))
                 : esc(w.to.terminal);
             return '<tr' + (w.problem ? ' class="build-problem"' : '') + '><td>' + n + '</td>' +
@@ -1802,13 +1817,16 @@ function buildBomHtml(bom) {
     if (bom.unnamed.terminals) notes.push(bom.unnamed.terminals + ' wired cavit' + (bom.unnamed.terminals === 1 ? 'y has' : 'ies have') + ' no terminal part number');
     return table('Connectors', bom.connectors) + table('Boots', bom.boots) + table('Splices', bom.splices) + table('Terminals', bom.terminals) +
         table('Wire seals', bom.seals) + table('Cavity plugs', bom.plugs) + table('Secondary locks', bom.locks) + table('Wire ends', bom.ends) + table('Wire', bom.wire, true) +
+        table('Sleeving (pieces)', bom.sleeving || [], true) +
+        (bom.wastePct ? '<p class="hint">Wire and sleeving totals include ' + esc(bom.wastePct) + ' % for waste (Layout tab).</p>' : '') +
         (notes.length ? '<p class="hint">Not counted: ' + esc(notes.join('; ')) + '.</p>' : '');
 }
 
 function buildSummaryText(wires) {
     var withLen = wires.filter(function (w) { return w.length !== null; }).length, problems = wires.filter(function (w) { return w.problem; }).length;
     var numbered = wires.filter(function (w) { return harnessText(harnessWireData(state.model, w.key).circuit); }).length;
-    return wires.length + ' wires · ' + (withLen ? withLen + ' with a length' : 'no lengths entered (optional)') +
+    var fromLayout = wires.filter(function (w) { return w.lengthFrom === 'layout'; }).length;
+    return wires.length + ' wires · ' + (withLen ? withLen + ' with a length' + (fromLayout ? ' (' + fromLayout + ' from the layout)' : '') : 'no lengths entered (optional)') +
         (numbered ? ' · ' + numbered + ' numbered' : '') + (problems ? ' · ' + problems + ' to check' : '');
 }
 
@@ -1886,6 +1904,352 @@ $('build').addEventListener('click', function (e) {
         downloadFile(harnessLabelsCsv(harnessLabels(state.model, wl, harnessCables(state.model, wl).cables, testOptions().labelFormat)), 'text/csv', ' labels.csv');
     } else if (b.hasAttribute('data-build-goto')) gotoEndpoint(b.getAttribute('data-build-goto'));
 });
+// =========================================================================
+// Layout (harness-layout.js): points, branches and their lengths → wire cut lengths, bundle diameters, sleeving
+// =========================================================================
+
+function hasLayout() {
+    return !!(state.model && state.model.layout && (state.model.layout.points || []).length);
+}
+
+/** mm as text in the harness's unit (whole mm, else 2 decimals unless `digits` says otherwise). */
+function layoutUnitText(mm, digits) {
+    if (mm === null || mm === undefined) return '';
+    var unit = state.model.lengthUnit || 'mm';
+    return hlFmt(mm / HB_UNIT_MM[unit], digits === undefined ? (unit === 'mm' ? 0 : 2) : digits);
+}
+
+function layoutMmFrom(value) {
+    var v = parseFloat(value);
+    return isFinite(v) && v > 0 ? v * HB_UNIT_MM[state.model.lengthUnit || 'mm'] : null;
+}
+
+/** Layout problems for the Checks tab (the notes stay on the Layout tab). */
+function layoutIssues() {
+    if (!hasLayout()) return [];
+    return harnessLayout(state.model, buildWires()).problems.filter(function (p) { return p.severity !== 'info'; }).map(function (p) {
+        return { severity: p.severity, where: 'Layout', message: p.message, target: null, ref: null, fix: null, tab: 'layout' };
+    });
+}
+
+function layoutPointOptions(selected, blank) {
+    var pts = state.model.layout.points;
+    return (blank !== undefined ? '<option value="">' + esc(blank) + '</option>' : '') + pts.map(function (p) {
+        return '<option value="' + esc(p.id) + '"' + (p.id === selected ? ' selected' : '') + '>' + esc(p.name) + '</option>';
+    }).join('');
+}
+
+function layoutSleeveCells(si, n) {
+    var sl = si.segment.sleeve || {}, type = sl.type || '', known = !!HL_SLEEVES[type], other = type && !known;
+    var html = '<select data-seg-sleeve="' + esc(si.segment.id) + '" aria-label="Sleeving of branch ' + n + '"><option value="">None</option>' +
+        Object.keys(HL_SLEEVES).map(function (k) { return '<option value="' + esc(k) + '"' + (k === type ? ' selected' : '') + '>' + esc(HL_SLEEVES[k].label) + '</option>'; }).join('') +
+        '<option value="__other"' + (other ? ' selected' : '') + '>Other…</option></select>';
+    if (other) {
+        html += ' <input type="text" class="text-input layout-text" data-seg-sleeve-type="' + esc(si.segment.id) + '" value="' + esc(type) +
+            '" aria-label="Sleeving type of branch ' + n + '" placeholder="Type">';
+    }
+    var size = '';
+    if (known) {
+        var rec = si.fit && si.fit.recommended;
+        size = '<select data-seg-size="' + esc(si.segment.id) + '" aria-label="Sleeving size of branch ' + n + '"><option value="">Auto' + (rec ? ' (' + esc(rec.size) + ')' : '') + '</option>' +
+            hlSleeveSizes(type).map(function (x) {
+                return '<option' + (x.size === sl.size ? ' selected' : '') + '>' + esc(x.size) + '</option>';
+            }).join('') + '</select>';
+    } else if (other) {
+        size = '<input type="text" class="text-input layout-text" data-seg-size-text="' + esc(si.segment.id) + '" value="' + esc(sl.size || '') +
+            '" aria-label="Sleeving size of branch ' + n + '" placeholder="Size">';
+    }
+    return '<td>' + html + '</td><td>' + size + '</td>';
+}
+
+function layoutDiameterText(mm) {
+    var unit = state.model.lengthUnit || 'mm';
+    return hlFmt(mm, 1) + ' mm' + (unit === 'in' || unit === 'ft' ? ' (' + hlFmt(mm / 25.4, 3) + '")' : '');
+}
+
+function layoutBranchesHtml(r) {
+    var unit = state.model.lengthUnit || 'mm';
+    // A branch with both ends at one point is left out of the result; list it so its end can be changed.
+    var loops = state.model.layout.segments.filter(function (x) { return x.a === x.b; }).map(function (x) {
+        return { segment: x, wires: [], bundle: { mm: 0, items: 0, estimated: 0 }, fit: null };
+    });
+    var rows = r.segments.concat(loops).map(function (si, i) {
+        var x = si.segment, n = i + 1;
+        var result = si.fit && si.fit.problem ? markerHtml([{ severity: si.fit.severity, message: si.fit.problem }]) + ' ' + esc(si.fit.problem)
+            : si.fit && si.fit.recommended && !(x.sleeve && x.sleeve.size) ? '<span class="hint">' + esc(si.fit.recommended.size) + ' fits</span>'
+            : si.fit && si.fit.chosen ? '<span class="build-ok">Fits</span>' : '';
+        var est = si.bundle.estimated ? ' <span class="hint" title="' + si.bundle.estimated + ' of the ' + si.bundle.items + ' diameters are estimates">~</span>' : '';
+        return '<tr data-seg-row="' + esc(x.id) + '"' + (state.layoutSel === x.id ? ' class="layout-sel"' : '') + '><td>' + n + '</td>' +
+            '<td><select data-seg-a="' + esc(x.id) + '" aria-label="From point of branch ' + n + '">' + layoutPointOptions(x.a) + '</select></td>' +
+            '<td><select data-seg-b="' + esc(x.id) + '" aria-label="To point of branch ' + n + '">' + layoutPointOptions(x.b) + '</select></td>' +
+            '<td class="num"><input type="number" class="text-input build-length" min="0" step="any" data-seg-len="' + esc(x.id) + '" value="' +
+            (x.mm > 0 ? esc(layoutUnitText(x.mm)) : '') + '" aria-label="Length of branch ' + n + '" placeholder="—"></td>' +
+            '<td class="num">' + si.wires.length + '</td><td class="num">' + (si.wires.length ? esc(layoutDiameterText(si.bundle.mm)) + est : '<span class="muted">—</span>') + '</td>' +
+            layoutSleeveCells(si, n) + '<td class="build-result">' + result + '</td>' +
+            '<td class="actions"><button class="btn btn-small btn-danger" data-seg-del="' + esc(x.id) + '" aria-label="Remove branch ' + n + '">×</button></td></tr>';
+    }).join('');
+    var pts = state.model.layout.points;
+    var add = '<tr class="layout-add"><td></td><td><select id="layout-new-a" aria-label="New branch from">' + layoutPointOptions(state.layoutNewA || (pts[0] && pts[0].id)) +
+        '</select></td><td><select id="layout-new-b" aria-label="New branch to">' + '<option value="__new">New branch point</option>' + layoutPointOptions('') +
+        '</select></td><td class="num"><input type="number" class="text-input build-length" min="0" step="any" id="layout-new-len" aria-label="New branch length" placeholder="' +
+        esc(unit) + '"></td><td colspan="6"><button class="btn btn-small" id="layout-add-seg">Add branch</button></td></tr>';
+    return '<div class="table-scroll"><table class="event-table data-table layout-table"><thead><tr><th>#</th><th>From</th><th>To</th><th>Length (' + esc(unit) +
+        ')</th><th class="num">Wires</th><th class="num">Bundle Ø</th><th>Sleeving</th><th>Size</th><th>Result</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' +
+        rows + add + '</tbody></table></div>';
+}
+
+function layoutPointsHtml(r) {
+    var l = state.model.layout, placed = r.byBlock;
+    var free = state.model.connectors.concat(state.model.splices).map(function (b) { return b.id; }).filter(function (id) { return !placed[id]; }).sort(byName);
+    var rows = l.points.map(function (p, i) {
+        var n = r.segments.filter(function (si) { return si.segment.a === p.id || si.segment.b === p.id; }).length;
+        var chips = (p.blocks || []).filter(function (b) { return placed[b] === p.id; }).map(function (b) {
+            return '<span class="layout-chip">' + esc(b) + ' <button class="link-btn" data-unplace="' + esc(b) + '" aria-label="Take ' + esc(b) + ' off ' + esc(p.name) + '">×</button></span>';
+        }).join(' ');
+        var adder = free.length ? '<select data-place-at="' + esc(p.id) + '" aria-label="Add a connector or splice at ' + esc(p.name) + '"><option value="">Add…</option>' +
+            free.map(function (id) { return '<option>' + esc(id) + '</option>'; }).join('') + '</select>' : '';
+        return '<tr><td><input type="text" class="text-input layout-text" data-point-name="' + esc(p.id) + '" value="' + esc(p.name) + '" aria-label="Name of point ' + (i + 1) +
+            '"></td><td>' + (chips || '<span class="hint">branch point</span>') + ' ' + adder + '</td><td class="num">' + n + '</td>' +
+            '<td class="actions"><button class="btn btn-small btn-danger" data-point-del="' + esc(p.id) + '" aria-label="Remove point ' + esc(p.name) + '">×</button></td></tr>';
+    }).join('');
+    return '<div class="table-scroll"><table class="event-table data-table layout-table"><thead><tr><th>Point</th><th>Connectors and splices here</th><th class="num">Branches</th>' +
+        '<th><span class="sr-only">Actions</span></th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+        (free.length ? '<p class="hint">Not placed yet: ' + esc(free.join(', ')) + '.</p>' : '');
+}
+
+function layoutEndsHtml(wires) {
+    var ends = state.model.layout.ends || {};
+    var list = wires.filter(function (w) { return hlNeedsEnd(w) || ends[w.key] || (state.layoutAllEnds && w.to.kind !== 'pin' && w.to.kind !== 'splice'); });
+    var more = wires.filter(function (w) { return w.to.kind !== 'pin' && w.to.kind !== 'splice' && !hlNeedsEnd(w) && !ends[w.key]; }).length;
+    if (!list.length && !more) return '';
+    return '<h3>Wire ends away from connectors</h3><p class="hint">Eyelets, the battery and devices: pick the point where each one ends to give it a route.' +
+        (more || state.layoutAllEnds ? ' <button class="link-btn" id="layout-all-ends">' + (state.layoutAllEnds ? 'Show only those' : 'Also list the ' + more +
+            ' wire' + (more === 1 ? '' : 's') + ' that leave this harness or have no other end') + '</button>' : '') + '</p>' + (!list.length ? '' :
+        '<div class="table-scroll"><table class="event-table data-table layout-table"><thead><tr><th>Wire</th><th>Ends at</th><th>Point</th></tr></thead><tbody>' +
+        list.map(function (w) {
+            return '<tr><td>' + esc(w.from.label) + (w.wire ? ' <span class="hint">' + esc(w.wire) + '</span>' : '') + '</td><td>' + esc(w.to.label || 'nothing given') +
+                '</td><td><select data-end="' + esc(w.key) + '" aria-label="Point where ' + esc(w.from.label) + ' ends">' + layoutPointOptions(ends[w.key] || '', '—') + '</select></td></tr>';
+        }).join('') + '</tbody></table></div>');
+}
+
+function layoutSettingsHtml() {
+    var s = hlSettings(state.model), unit = state.model.lengthUnit || 'mm';
+    function field(key, label, value, suffix, help) {
+        return '<label class="hint" title="' + esc(help) + '">' + esc(label) + ' <input type="number" class="text-input build-amps" min="0" step="any" data-layout-set="' + key +
+            '" value="' + esc(value) + '" aria-label="' + esc(label) + '"> ' + esc(suffix) + '</label>';
+    }
+    return '<div class="build-bar">' +
+        field('endMm', 'Extra at each end', s.endMm ? layoutUnitText(s.endMm, 3) : 0, unit, 'Added at every end that is a cavity, splice or eyelet: strip length, the run inside a backshell, a little slack') +
+        field('servicePct', 'Service loop', s.servicePct, '%', 'Extra on every wire, as a share of its length') +
+        field('roundMm', 'Round cut lengths up to', s.roundMm ? layoutUnitText(s.roundMm, 3) : 0, unit, '0 = no rounding') +
+        field('marginPct', 'Sleeving room', s.marginPct, '%', 'How much bigger than the bundle the sleeving must be before it shrinks, so it slides on') +
+        field('wastePct', 'Waste on BOM totals', s.wastePct, '%', 'Added to the wire and sleeving totals on the BOM') + '</div>';
+}
+
+/** Every wire and cable part number in the layout, with its diameter and where that comes from. */
+function layoutDiametersHtml(wires) {
+    var by = {}, list = [], cables = harnessCables(state.model, wires).cables, inCable = {};
+    cables.forEach(function (c) {
+        c.wires.forEach(function (w) { inCable[w.key] = true; });
+        var pn = c.pn || (c.conductors[0] && c.conductors[0].wirePn) || '';
+        if (!pn) return;
+        var k = pn.toLowerCase();
+        if (!by[k]) { by[k] = { pn: pn, count: 0, od: hlCableOd(state.model, c), what: 'cable' }; list.push(by[k]); }
+        by[k].count++;
+    });
+    wires.forEach(function (w) {
+        if (inCable[w.key] || !w.wirePn) return;
+        var k = w.wirePn.toLowerCase();
+        if (!by[k]) { by[k] = { pn: w.wirePn, count: 0, od: hlWireOd(state.model, w.wirePn, w.wire), what: 'wire' }; list.push(by[k]); }
+        by[k].count++;
+    });
+    list.sort(function (a, b) { return b.count - a.count || a.pn.localeCompare(b.pn); });
+    var own = state.model.layout.od || {};
+    var est = list.filter(function (x) { return x.od.from !== 'table' && x.od.from !== 'entered'; }).length;
+    return '<details class="build-ampacity"' + (state.layoutOdOpen ? ' open' : '') + ' id="layout-od"><summary class="hint">Wire and cable diameters' + (est ? ' (' + est + ' estimated)' : '') + '</summary>' +
+        '<p class="hint">M22759/32 and /16 use the spec\'s finished diameters; other wire is estimated from its gauge, and cables from their conductors, shield and jacket. ' +
+        'Enter a measured or datasheet diameter to use that instead. Wires without a part number use their description\'s gauge.</p>' +
+        '<div class="table-scroll"><table class="event-table data-table layout-table"><thead><tr><th>Part number</th><th></th><th class="num">Used</th><th class="num">Ø (mm)</th><th>From</th><th>Your Ø (mm)</th></tr></thead><tbody>' +
+        list.map(function (x) {
+            var k = x.pn.toLowerCase();
+            return '<tr><td class="param-name">' + esc(x.pn) + '</td><td class="hint">' + x.what + '</td><td class="num">' + x.count + '</td><td class="num">' + hlFmt(x.od.mm, 2) + '</td><td class="hint">' +
+                esc(x.od.from === 'entered' ? 'entered' : x.od.note) + '</td><td><input type="number" class="text-input build-amps" min="0" step="any" data-od="' + esc(k) + '" value="' +
+                esc(own[k] === undefined ? '' : own[k]) + '" aria-label="Diameter of ' + esc(x.pn) + ' in mm" placeholder="—"></td></tr>';
+        }).join('') + '</tbody></table></div></details>';
+}
+
+function layoutProblemsHtml(r) {
+    if (!r.problems.length) return '<p class="ok-banner">Every wire has a route and every branch a length.</p>';
+    return '<ul class="layout-problems">' + r.problems.map(function (p) {
+        return '<li>' + (p.severity === 'info' ? '<span class="hint">Note:</span> ' : markerHtml([p]) + ' ') + esc(p.message) + '</li>';
+    }).join('') + '</ul>';
+}
+
+function layoutSummaryText(r, wires) {
+    var withLen = wires.filter(function (w) { return w.layoutMm !== null && w.layoutMm !== undefined; }).length;
+    var entered = wires.filter(function (w) { return w.lengthFrom === 'entered'; }).length;
+    return r.points.length + ' points · ' + r.segments.length + ' branches · ' + withLen + ' of ' + wires.length + ' wires with a cut length from the layout' +
+        (entered ? ' (' + entered + ' entered on the cut list are used instead)' : '');
+}
+
+/** The drawing and the branch table for the PDF. */
+function layoutPdfHtml(r, wires) {
+    var unit = state.model.lengthUnit || 'mm';
+    return '<div class="pr-block layout-pdf">' + hlDrawSvg(state.model, r, {}) + '</div>' + prTable(['#', 'From', 'To', 'Length (' + esc(unit) + ')', 'Wires', 'Bundle Ø', 'Sleeving', 'Note'],
+        r.segments.map(function (si, i) {
+            var x = si.segment;
+            return [i + 1, esc(r.byPoint[x.a].name), esc(r.byPoint[x.b].name), x.mm > 0 ? esc(layoutUnitText(x.mm)) : '', si.wires.length,
+                si.wires.length ? esc(layoutDiameterText(si.bundle.mm)) : '', esc(hlSleevePart(x, si.fit)), esc(si.fit && si.fit.problem ? si.fit.problem : x.note || '')];
+        })) + '<p class="pr-note">' + esc(layoutSummaryText(r, wires)) + '. The drawing is not to scale.</p>';
+}
+
+function renderLayout() {
+    var el = $('layout');
+    if (!state.model) { el.innerHTML = ''; return; }
+    var head = '<div class="build-bar"><span class="hint" id="layout-summary"></span><span class="spacer"></span>' +
+        '<button class="btn btn-small btn-secondary" id="layout-place-all" title="A point for every connector and splice that has none">Place every connector and splice</button>' +
+        '<button class="btn btn-small btn-secondary" id="layout-add-point">Add branch point</button>';
+    if (!hasLayout()) {
+        el.innerHTML = head + '</div><p class="muted">No layout yet. Start with <strong>Place every connector and splice</strong>: each gets a point. Then add branches ' +
+            'between the points (and branch points where bundles split), with the length of each. Every wire then gets its route and cut length, every branch its bundle diameter ' +
+            'and the sleeving size that fits.</p>';
+        $('count-layout').textContent = '';
+        return;
+    }
+    var wires = buildWires(), r = state.layoutResult;
+    el.innerHTML = head + '<button class="btn btn-small btn-secondary" id="layout-reset" title="Lay the drawing out again automatically">Re-arrange drawing</button>' +
+        '<button class="btn btn-small btn-secondary" id="layout-svg">Download SVG</button></div>' +
+        '<p class="hint">The drawing is not to scale. Drag a point to move it; click a branch to find it in the table.</p>' +
+        '<div id="layout-drawing" class="diagram-wrap layout-drawing">' + hlDrawSvg(state.model, r, { selected: state.layoutSel }) + '</div>' +
+        '<h3>Problems</h3>' + layoutProblemsHtml(r) +
+        '<h3>Branches</h3>' + layoutBranchesHtml(r) +
+        '<h3>Points</h3>' + layoutPointsHtml(r) + layoutEndsHtml(wires) +
+        '<h3>Cut lengths and sleeving</h3>' + layoutSettingsHtml() + layoutDiametersHtml(wires);
+    $('layout-summary').textContent = layoutSummaryText(r, wires);
+    var bad = r.problems.filter(function (p) { return p.severity !== 'info'; }).length;
+    $('count-layout').textContent = bad ? bad + ' to check' : r.segments.length;
+}
+
+function findSegment(id) { return state.model.layout.segments.filter(function (s) { return s.id === id; })[0]; }
+function findPoint(id) { return state.model.layout.points.filter(function (p) { return p.id === id; })[0]; }
+
+function layoutChanged() {
+    setDirty(true);
+    renderLayout();
+    scheduleChecks();
+}
+
+$('layout').addEventListener('change', function (e) {
+    var t = e.target, id;
+    if (!state.model) return;
+    hlEnsure(state.model);
+    if ((id = t.getAttribute('data-seg-len'))) findSegment(id).mm = layoutMmFrom(t.value);
+    else if ((id = t.getAttribute('data-seg-a'))) findSegment(id).a = t.value;
+    else if ((id = t.getAttribute('data-seg-b'))) findSegment(id).b = t.value;
+    else if ((id = t.getAttribute('data-seg-sleeve'))) {
+        var sg = findSegment(id);
+        sg.sleeve = { type: t.value === '__other' ? 'Sleeving' : t.value, size: '' };
+    } else if ((id = t.getAttribute('data-seg-sleeve-type'))) findSegment(id).sleeve.type = harnessText(t.value) || 'Sleeving';
+    else if ((id = t.getAttribute('data-seg-size'))) findSegment(id).sleeve.size = t.value;
+    else if ((id = t.getAttribute('data-seg-size-text'))) findSegment(id).sleeve.size = harnessText(t.value);
+    else if ((id = t.getAttribute('data-point-name'))) findPoint(id).name = harnessText(t.value) || findPoint(id).name;
+    else if ((id = t.getAttribute('data-place-at'))) { if (!t.value) return; hlPlaceBlock(state.model, t.value, id); }
+    else if ((id = t.getAttribute('data-end'))) { if (t.value) state.model.layout.ends[id] = t.value; else delete state.model.layout.ends[id]; }
+    else if ((id = t.getAttribute('data-od'))) {
+        var v = parseFloat(t.value);
+        if (isFinite(v) && v > 0) state.model.layout.od[id] = v; else delete state.model.layout.od[id];
+        state.layoutOdOpen = true;
+    } else if ((id = t.getAttribute('data-layout-set'))) {
+        var n = parseFloat(t.value);
+        if (id === 'endMm' || id === 'roundMm') n = isFinite(n) && n > 0 ? n * HB_UNIT_MM[state.model.lengthUnit || 'mm'] : 0;
+        if (isFinite(n) && n >= 0) state.model.layout.settings[id] = n; else delete state.model.layout.settings[id];
+    } else if (t.id === 'layout-new-a') { state.layoutNewA = t.value; return; }
+    else return;
+    layoutChanged();
+});
+
+$('layout').addEventListener('click', function (e) {
+    var b = e.target.closest('button'), id;
+    if (!b || !state.model) return;
+    if (b.id === 'layout-place-all') {
+        var n = hlPlaceAll(state.model);
+        setStatus(n ? 'Added ' + n + ' point' + (n === 1 ? '' : 's') + '. Now add the branches between them.' : 'Every connector and splice already has a point.');
+        setTimeout(function () { setStatus(''); }, 4000);
+    } else if (b.id === 'layout-add-point') hlAddPoint(state.model);
+    else if (b.id === 'layout-all-ends') { state.layoutAllEnds = !state.layoutAllEnds; renderLayout(); return; }
+    else if (b.id === 'layout-reset') state.model.layout.points.forEach(function (p) { delete p.x; delete p.y; });
+    else if (b.id === 'layout-svg') { downloadFile(hlDrawSvg(state.model, state.layoutResult, {}), 'image/svg+xml', ' layout.svg'); return; }
+    else if (b.id === 'layout-add-seg') {
+        var a = $('layout-new-a').value, to = $('layout-new-b').value, mm = layoutMmFrom($('layout-new-len').value);
+        if (!a) return;
+        if (to === '__new') to = hlAddPoint(state.model).id;
+        if (to === a) { showError('A branch needs two different points.'); return; }
+        showError('');
+        state.layoutNewA = to;
+        var sg = hlAddSegment(state.model, a, to, mm);
+        state.layoutSel = sg.id;
+        // A point added by hand has no position; let the drawing place it.
+        if (!findPoint(to).hasOwnProperty('x')) state.model.layout.points.forEach(function (p) { delete p.x; delete p.y; });
+    } else if ((id = b.getAttribute('data-seg-del'))) hlRemoveSegment(state.model, id);
+    else if ((id = b.getAttribute('data-point-del'))) {
+        var p = findPoint(id), segs = state.model.layout.segments.filter(function (s) { return s.a === id || s.b === id; }).length;
+        if (segs && !window.confirm('Remove ' + p.name + ' and its ' + segs + ' branch' + (segs === 1 ? '' : 'es') + '?')) return;
+        hlRemovePoint(state.model, id);
+    } else if ((id = b.getAttribute('data-unplace'))) hlPlaceBlock(state.model, id, '');
+    else return;
+    layoutChanged();
+});
+
+$('layout').addEventListener('toggle', function (e) {
+    if (e.target.id === 'layout-od') state.layoutOdOpen = e.target.open;
+}, true);
+
+/** Dragging points in the drawing; a click on a branch selects its row. */
+(function () {
+    var drag = null;
+    function svgPoint(svg, e) {
+        var pt = svg.createSVGPoint();
+        pt.x = e.clientX; pt.y = e.clientY;
+        return pt.matrixTransform(svg.getScreenCTM().inverse());
+    }
+    $('layout').addEventListener('pointerdown', function (e) {
+        var node = e.target.closest && e.target.closest('[data-point]'), svg = node && node.ownerSVGElement;
+        if (!node || !svg) return;
+        e.preventDefault();
+        var start = svgPoint(svg, e);
+        drag = { id: node.getAttribute('data-point'), svg: svg, start: start, dx: 0, dy: 0, node: node };
+        node.setPointerCapture && node.setPointerCapture(e.pointerId);
+    });
+    $('layout').addEventListener('pointermove', function (e) {
+        if (!drag) return;
+        var p = svgPoint(drag.svg, e);
+        drag.dx = p.x - drag.start.x; drag.dy = p.y - drag.start.y;
+        drag.node.setAttribute('transform', 'translate(' + drag.dx.toFixed(1) + ' ' + drag.dy.toFixed(1) + ')');
+    });
+    $('layout').addEventListener('pointerup', function () {
+        if (!drag) return;
+        var d = drag;
+        drag = null;
+        if (Math.abs(d.dx) < 2 && Math.abs(d.dy) < 2) { d.node.removeAttribute('transform'); return; }
+        // Fix every point where it is now, so the automatic layout doesn't move the others.
+        var pos = hlPositions(state.model);
+        state.model.layout.points.forEach(function (p) {
+            var at = pos[p.id] || { x: 0, y: 0 };
+            p.x = Math.round(at.x + (p.id === d.id ? d.dx : 0));
+            p.y = Math.round(at.y + (p.id === d.id ? d.dy : 0));
+        });
+        layoutChanged();
+    });
+    $('layout').addEventListener('click', function (e) {
+        var seg = e.target.closest && e.target.closest('[data-segment]');
+        if (!seg) return;
+        state.layoutSel = seg.getAttribute('data-segment');
+        renderLayout();
+        var row = document.querySelector('[data-seg-row="' + state.layoutSel + '"]');
+        if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+})();
+
 // =========================================================================
 // Continuity test sheet and wire marker labels (harness-test.js)
 // =========================================================================
@@ -2219,6 +2583,18 @@ function revisionsDiffHtml(forPdf) {
         html += '<h3>Circuits, loads and protection</h3>' + prTable(['Wire', 'Value', 'Before', 'After'], d.wireData.map(function (x) {
             return [esc(x.key.split('||').filter(function (p) { return p.charAt(0) !== '~'; }).map(function (p) { return p.replace(/#\d+$/, ''); }).join(' — ')),
                 esc(x.label), blank(x.before), blank(x.after)];
+        }), 'rev-table');
+    }
+    if (d.layout && d.layout.length) {
+        var lu = state.model.lengthUnit || 'mm';
+        var lv = function (v) {
+            if (v === '' || v === null || v === undefined) return '<span class="muted">none</span>';
+            return typeof v === 'number' ? esc(Math.round(v / HB_UNIT_MM[lu] * 1000) / 1000 + ' ' + lu) : esc(v);
+        };
+        html += '<h3>Layout</h3>' + prTable(['What', 'Before', 'After'], d.layout.map(function (x) {
+            // Items ending in a unit, "(mm)" or "(%)", are shown as stored; branch lengths in the harness's unit.
+            var raw = /\((mm|%)\)$/.test(x.item);
+            return [esc(x.item), raw ? esc(x.before) || '<span class="muted">none</span>' : lv(x.before), raw ? esc(x.after) || '<span class="muted">none</span>' : lv(x.after)];
         }), 'rev-table');
     }
     if (d.lengths.length) {

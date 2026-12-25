@@ -66,6 +66,7 @@
         <button class="tab" role="tab" aria-selected="false" data-tab="splices">Splices <span class="count" id="count-splices"></span></button>
         <button class="tab" role="tab" aria-selected="false" data-tab="cables">Cables <span class="count" id="count-cables"></span></button>
         <button class="tab" role="tab" aria-selected="false" data-tab="diagram">Diagram</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="layout">Layout <span class="count" id="count-layout"></span></button>
         <button class="tab" role="tab" aria-selected="false" data-tab="system">System <span class="count" id="count-system"></span></button>
         <button class="tab" role="tab" aria-selected="false" data-tab="can">CAN networks <span class="count" id="count-can"></span></button>
         <button class="tab" role="tab" aria-selected="false" data-tab="checks">Checks <span class="count" id="count-checks"></span></button>
@@ -118,6 +119,14 @@
         <div id="diagram" class="diagram-wrap" aria-label="Wiring diagram"></div>
       </div>
 
+      <div id="panel-layout" class="panel" role="tabpanel" hidden>
+        <h2>Layout</h2>
+        <p class="panel-desc">Where the connectors and splices sit and the branches (bundles) between them. Give each branch its length once: every wire
+          then gets its route and cut length (shown on the cut list, where a length you type still wins), every branch its bundle diameter, and the
+          heat shrink size that fits it, counted on the BOM. Saved with the harness (not in the .xlsx).</p>
+        <div id="layout"></div>
+      </div>
+
       <div id="panel-system" class="panel" role="tabpanel" hidden>
         <h2>System</h2>
         <p class="panel-desc">Harnesses that plug into each other. Connectors with the same name in two harnesses whose part numbers mate (one's connector is the other's mate connector) are joined automatically, cavity to cavity; circuits, diagrams and the tune comparison then follow wires across the joins.</p>
@@ -142,8 +151,8 @@
       <div id="panel-build" class="panel" role="tabpanel" hidden>
         <h2>Cut list &amp; BOM</h2>
         <p class="panel-desc">One row per wire — both ends, their terminals, the wire's part number and description — and the parts the harness needs.
-          Wire lengths are optional: leave them blank, or fill in the ones you know; totals use only the lengths that are entered. Lengths are saved
-          with the harness (not in the .xlsx).</p>
+          Wire lengths are optional: leave them blank, fill in the ones you know, or give the branches lengths on the Layout tab (those show in grey;
+          a length typed here wins). Totals use only the wires with a length. Lengths are saved with the harness (not in the .xlsx).</p>
         <div id="build"></div>
       </div>
 
@@ -244,6 +253,7 @@
   <script src="harness-build.js"></script>
   <script src="harness-cable.js"></script>
   <script src="harness-wire.js"></script>
+  <script src="harness-layout.js"></script>
   <script src="harness-test.js"></script>
   <script src="harness-parts.js"></script>
   <script src="harness-pinout.js"></script>
